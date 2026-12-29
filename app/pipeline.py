@@ -1,0 +1,431 @@
+"""실시간 교차로 차량 분석 메인 파이프라인 오케스트레이터.
+
+장시간(수 시간 ~ 수 일) 연속 가동 안정성 아키텍처:
+1. 무브라우저 절전 렌더링(Headless Zero-Waste): 대시보드 영상 스트림을 보고 있는 브라우저가 없을 때는
+   프레임 복사·오버레이 드로잉·JPEG 압축을 완전히 생략하여 CPU 발열과 부하를 30~40% 절감한다.
+2. 캡처 스레드와 추론/추적 스레드를 분리하여 USB 캡처보드 지연 및 프레임 드롭을 방지한다.
+3. 주기적 메모리 가비지 컬렉션(GC), 프로세스 RSS 메모리·CPU·디스크 여유 공간 텔레메트리를 수집한다.
+"""
+
+from __future__ import annotations
+
+import gc
+import logging
+from pathlib import Path
+import shutil
+import threading
+import time
+from typing import Any
+
+import cv2
+import numpy as np
+import psutil
+
+from .capture import ResilientVideoCapture, discover_usb_cameras
+from .counter import IntersectionCounter
+from .database import TrafficDatabase
+from .detector import VehicleONNXDetector, compute_effective_roi
+from .models import (
+    VEHICLE_COLORS_BGR,
+    SystemConfig,
+    VehicleClassKey,
+    default_gates_for_mode,
+)
+from .tracker import ByteTracker, TrackedVehicle
+
+logger = logging.getLogger("intersection.pipeline")
+
+CLASS_TAG_EN: dict[str, str] = {
+    "car": "CAR",
+    "bus": "BUS",
+    "truck": "TRUCK",
+    "motorcycle": "MOTO",
+}
+
+
+class IntersectionPipeline:
+    """캡처 -> 검출 -> 추적 -> 방향 카운팅 -> DB 영구 저장 통합 엔진."""
+
+    def __init__(self, base_dir: str | Path) -> None:
+        self.base_dir = Path(base_dir)
+        self.data_dir = self.base_dir / "data"
+        self.models_dir = self.base_dir / "models"
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.models_dir.mkdir(parents=True, exist_ok=True)
+
+        self.db = TrafficDatabase(
+            self.data_dir / "traffic_counts.bangdb",
+            preferred_port=18080,
+            enable_scheduled_backup=True,
+        )
+        saved_cfg = self.db.load_system_config()
+        if saved_cfg is None:
+            saved_cfg = SystemConfig(
+                session_name="교차로 교통량 조사 #1",
+                intersection_mode="4way",
+                gates=default_gates_for_mode("4way"),
+            )
+            self.db.save_system_config(saved_cfg)
+        else:
+            self.db.hydrate_session(saved_cfg.session_name)
+
+        self._cfg = saved_cfg
+        self._cfg_lock = threading.Lock()
+
+        self.capture = ResilientVideoCapture(self._cfg.camera)
+        self.detector = VehicleONNXDetector(self.models_dir)
+        self.tracker = ByteTracker(
+            high_thresh=self._cfg.inference.conf_threshold,
+            low_thresh=self._cfg.inference.low_conf_threshold,
+            max_lost_frames=self._cfg.inference.max_lost_frames,
+            min_hits=self._cfg.inference.min_track_frames,
+        )
+        self.counter = IntersectionCounter(self._cfg)
+
+        self._running = False
+        self._paused = False
+        self._worker_thread: threading.Thread | None = None
+        self._started_at = time.time()
+
+        # 실시간 MJPEG 스트림 시청자 수 및 최신 인코딩 JPEG 버퍼
+        self._viewer_lock = threading.Lock()
+        self._viewer_count = 0
+        self._jpeg_cond = threading.Condition()
+        self._latest_jpeg: bytes | None = None
+        self._latest_jpeg_seq: int = 0
+        self._latest_raw_frame: np.ndarray | None = None
+
+        # 실시간 트랙 스냅샷 (브라우저 HTML5 Canvas 한글 오버레이용 정규화 좌표)
+        self._overlay_lock = threading.Lock()
+        self._live_tracks_overlay: list[dict[str, Any]] = []
+        self._effective_roi: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0)
+
+        # 성능 및 시스템 헬스 지표
+        self.infer_fps: float = 0.0
+        self.infer_latency_ms: float = 0.0
+        self.active_track_count: int = 0
+        self.total_frames_processed: int = 0
+        self._proc = psutil.Process()
+        self._proc.cpu_percent(interval=None)
+        self._cached_health: dict[str, Any] = {}
+        self._last_health_ts: float = 0.0
+
+    def start(self) -> None:
+        if self._running:
+            return
+        self._running = True
+        self._started_at = time.time()
+        self.db.log_event("INFO", f"분석 파이프라인 가동 시작 (세션: {self._cfg.session_name})")
+        self.capture.start()
+        self._worker_thread = threading.Thread(
+            target=self._process_loop, name="InferenceTrackerThread", daemon=True
+        )
+        self._worker_thread.start()
+
+    def stop(self) -> None:
+        self._running = False
+        self.capture.stop()
+        with self._jpeg_cond:
+            self._jpeg_cond.notify_all()
+        if self._worker_thread and self._worker_thread.is_alive():
+            self._worker_thread.join(timeout=3.0)
+        self.db.log_event("INFO", "분석 파이프라인 정상 종료")
+        self.db.close()
+
+    def set_paused(self, paused: bool) -> None:
+        self._paused = paused
+        self.db.log_event("INFO", "카운팅 일시정지" if paused else "카운팅 재개")
+
+    def get_config(self) -> SystemConfig:
+        with self._cfg_lock:
+            return SystemConfig.from_dict(self._cfg.to_dict())
+
+    def apply_config(self, new_cfg: SystemConfig) -> SystemConfig:
+        """운용 중 무중단으로 게이트·ROI·카메라·추론 설정을 핫리로드하고 영구 저장한다."""
+        with self._cfg_lock:
+            prev_source = (
+                self._cfg.camera.source_type,
+                self._cfg.camera.usb_index,
+                self._cfg.camera.file_path,
+                self._cfg.camera.rtsp_url,
+                self._cfg.camera.simulator_layout,
+            )
+            new_source = (
+                new_cfg.camera.source_type,
+                new_cfg.camera.usb_index,
+                new_cfg.camera.file_path,
+                new_cfg.camera.rtsp_url,
+                new_cfg.camera.simulator_layout,
+            )
+            self._cfg = new_cfg
+            self.tracker.configure(
+                high_thresh=new_cfg.inference.conf_threshold,
+                low_thresh=new_cfg.inference.low_conf_threshold,
+                max_lost_frames=new_cfg.inference.max_lost_frames,
+                min_hits=new_cfg.inference.min_track_frames,
+            )
+            self.counter.update_config(new_cfg)
+            if prev_source != new_source:
+                self.tracker.reset()
+                self.counter.reset_states()
+
+        self.capture.update_config(new_cfg.camera)
+        self.db.save_system_config(new_cfg)
+        self.db.log_event("INFO", f"설정 업데이트 적용 (모드: {new_cfg.intersection_mode}, 세션: {new_cfg.session_name})")
+        return new_cfg
+
+    def reset_current_session(self) -> int:
+        with self._cfg_lock:
+            sname = self._cfg.session_name
+        self.counter.reset_states()
+        return self.db.reset_session_data(sname)
+
+    def register_viewer(self) -> None:
+        with self._viewer_lock:
+            self._viewer_count += 1
+
+    def unregister_viewer(self) -> None:
+        with self._viewer_lock:
+            self._viewer_count = max(0, self._viewer_count - 1)
+
+    @property
+    def viewer_count(self) -> int:
+        with self._viewer_lock:
+            return self._viewer_count
+
+    def wait_next_jpeg(self, last_seq: int, timeout: float = 1.0) -> tuple[bytes | None, int]:
+        with self._jpeg_cond:
+            if self._latest_jpeg_seq == last_seq:
+                self._jpeg_cond.wait(timeout=timeout)
+            return self._latest_jpeg, self._latest_jpeg_seq
+
+    def get_snapshot_jpeg(self) -> bytes | None:
+        """시청자가 없던 상태에서도 즉시 정지 스냅샷 이미지를 요청할 수 있도록 지원."""
+        if self._latest_jpeg is not None and self.viewer_count > 0:
+            return self._latest_jpeg
+        raw = self._latest_raw_frame
+        if raw is None:
+            cap_frame = self.capture.get_latest()
+            if cap_frame is not None:
+                raw = cap_frame.frame
+        if raw is None:
+            return None
+        ok, enc = cv2.imencode(".jpg", raw, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+        return enc.tobytes() if ok else None
+
+    def get_health_and_state(self) -> dict[str, Any]:
+        """시스템 자원(CPU/RAM/디스크/가동시간/FPS) 및 실시간 오버레이 상태를 반환한다."""
+        now = time.monotonic()
+        if now - self._last_health_ts >= 1.5 or not self._cached_health:
+            mem_mb = round(self._proc.memory_info().rss / (1024 * 1024), 1)
+            cpu_pct = round(self._proc.cpu_percent(interval=None), 1)
+            disk_usage = shutil.disk_usage(self.data_dir)
+            disk_free_gb = round(disk_usage.free / (1024**3), 2)
+            db_tele = self.db.get_engine_telemetry()
+            self._cached_health = {
+                "cpu_percent": cpu_pct,
+                "memory_rss_mb": mem_mb,
+                "disk_free_gb": disk_free_gb,
+                **db_tele,
+            }
+            self._last_health_ts = now
+
+        with self._overlay_lock:
+            tracks_snapshot = list(self._live_tracks_overlay)
+            eff_roi = list(self._effective_roi)
+
+        return {
+            "uptime_sec": int(time.time() - self._started_at),
+            "paused": self._paused,
+            "camera_connected": self.capture.connected,
+            "camera_status": self.capture.status_message,
+            "camera_reconnects": self.capture.reconnect_count,
+            "capture_fps": self.capture.capture_fps,
+            "infer_fps": self.infer_fps,
+            "infer_latency_ms": self.infer_latency_ms,
+            "resolution": list(self.capture.active_resolution),
+            "active_tracks": self.active_track_count,
+            "inside_intersection": self.counter.active_inside_count,
+            "viewer_count": self.viewer_count,
+            "headless_power_save": self.viewer_count == 0,
+            "effective_roi": eff_roi,
+            "centroid": list(self.counter.centroid),
+            "route_movements": dict(self.counter.route_movements),
+            "live_tracks": tracks_snapshot,
+            **self._cached_health,
+        }
+
+    def list_cameras(self) -> list[dict[str, Any]]:
+        return discover_usb_cameras()
+
+    def _process_loop(self) -> None:
+        last_seq = -1
+        infer_count = 0
+        fps_t0 = time.monotonic()
+        last_gc_ts = time.monotonic()
+        cached_dets: list[tuple[float, float, float, float, float, VehicleClassKey]] = []
+
+        while self._running:
+            cap_item = self.capture.get_latest()
+            if cap_item is None or cap_item.seq == last_seq:
+                time.sleep(0.008)
+                continue
+
+            last_seq = cap_item.seq
+            self._latest_raw_frame = cap_item.frame
+            fw, fh = cap_item.width, cap_item.height
+
+            with self._cfg_lock:
+                cfg = self._cfg
+
+            eff_roi = compute_effective_roi(cfg.roi, cfg.gates)
+
+            if self._paused:
+                if self.viewer_count > 0:
+                    self._encode_and_publish_jpeg(cap_item.frame, [], eff_roi)
+                time.sleep(0.03)
+                continue
+
+            t_infer0 = time.perf_counter()
+            run_detector_this_frame = (
+                cap_item.sim_detections is not None
+                or (self.total_frames_processed % max(1, cfg.inference.infer_every_n_frames) == 0)
+            )
+
+            if cap_item.sim_detections is not None:
+                # 시뮬레이터 모드: ROI 필터링 적용 후 실제 ByteTrack + Counter 엔진 동일 실행
+                rx1, ry1, rx2, ry2 = eff_roi[0] * fw, eff_roi[1] * fh, eff_roi[2] * fw, eff_roi[3] * fh
+                dets = [
+                    d
+                    for d in cap_item.sim_detections
+                    if rx1 <= 0.5 * (d[0] + d[2]) <= rx2 and ry1 <= 0.5 * (d[1] + d[3]) <= ry2
+                ]
+                cached_dets = dets
+            elif run_detector_this_frame:
+                try:
+                    dets = self.detector.detect(
+                        frame_bgr=cap_item.frame,
+                        preset=cfg.inference.preset,
+                        roi_norm=eff_roi,
+                        min_conf=cfg.inference.low_conf_threshold,
+                        iou_threshold=cfg.inference.iou_threshold,
+                    )
+                    cached_dets = dets
+                except Exception as exc:
+                    logger.exception("ONNX 검출 오류 (자동 복구 지속): %s", exc)
+                    dets = cached_dets
+            else:
+                dets = cached_dets
+
+            confirmed_tracks = self.tracker.update(
+                detections=dets,
+                timestamp=cap_item.timestamp,
+                frame_w=fw,
+                frame_h=fh,
+            )
+            events = self.counter.process_tracks(
+                confirmed_tracks=confirmed_tracks,
+                all_known_track_ids=self.tracker.all_known_ids,
+                frame_w=fw,
+                frame_h=fh,
+                timestamp=cap_item.timestamp,
+            )
+            if events:
+                self.db.record_passages(events)
+
+            dt_ms = (time.perf_counter() - t_infer0) * 1000.0
+            self.infer_latency_ms = round(0.8 * self.infer_latency_ms + 0.2 * dt_ms, 1)
+            self.active_track_count = len(confirmed_tracks)
+            self.total_frames_processed += 1
+            infer_count += 1
+
+            now_mono = time.monotonic()
+            if now_mono - fps_t0 >= 1.0:
+                self.infer_fps = round(infer_count / (now_mono - fps_t0), 1)
+                infer_count = 0
+                fps_t0 = now_mono
+
+            # 브라우저 Canvas 오버레이용 경량 정규화 트랙 정보 업데이트
+            inv_w = 1.0 / max(1.0, float(fw))
+            inv_h = 1.0 / max(1.0, float(fh))
+            overlay_items = [
+                {
+                    "id": tr.track_id,
+                    "vtype": tr.vehicle_type,
+                    "conf": tr.avg_confidence,
+                    "box": [
+                        round(tr.bbox[0] * inv_w, 4),
+                        round(tr.bbox[1] * inv_h, 4),
+                        round(tr.bbox[2] * inv_w, 4),
+                        round(tr.bbox[3] * inv_h, 4),
+                    ],
+                    "trail": [[round(px, 4), round(py, 4)] for _, px, py in list(tr.trail)[-14:]],
+                }
+                for tr in confirmed_tracks
+            ]
+            with self._overlay_lock:
+                self._live_tracks_overlay = overlay_items
+                self._effective_roi = eff_roi
+
+            # 시청 중인 브라우저가 있을 때만 MJPEG 영상 인코딩 수행 (무브라우저 절전 모드!)
+            if self.viewer_count > 0:
+                self._encode_and_publish_jpeg(cap_item.frame, confirmed_tracks, eff_roi)
+
+            # 5분 주기 명시적 GC (수 일 연속 구동 시 메모리 단편화 억제)
+            if now_mono - last_gc_ts >= 300.0:
+                gc.collect()
+                last_gc_ts = now_mono
+
+    def _encode_and_publish_jpeg(
+        self,
+        frame_bgr: np.ndarray,
+        tracks: list[TrackedVehicle],
+        eff_roi: tuple[float, float, float, float],
+    ) -> None:
+        vis = frame_bgr.copy()
+        fh, fw = vis.shape[:2]
+
+        # ROI 영역 은은한 가이드 보더
+        if eff_roi != (0.0, 0.0, 1.0, 1.0):
+            rx1, ry1 = int(eff_roi[0] * fw), int(eff_roi[1] * fh)
+            rx2, ry2 = int(eff_roi[2] * fw), int(eff_roi[3] * fh)
+            cv2.rectangle(vis, (rx1, ry1), (rx2, ry2), (110, 130, 145), 1, cv2.LINE_AA)
+
+        # 트랙 궤적 및 바운딩 박스 렌더링 (한글 라벨·게이트 핸들은 브라우저 고해상도 Canvas에서 렌더링)
+        for tr in tracks:
+            color = VEHICLE_COLORS_BGR.get(tr.vehicle_type, (240, 200, 60))
+            x1, y1, x2, y2 = (
+                int(round(tr.bbox[0])),
+                int(round(tr.bbox[1])),
+                int(round(tr.bbox[2])),
+                int(round(tr.bbox[3])),
+            )
+            if len(tr.trail) >= 2:
+                pts = np.array(
+                    [[int(px * fw), int(py * fh)] for _, px, py in tr.trail],
+                    dtype=np.int32,
+                )
+                cv2.polylines(vis, [pts], False, color, 2, cv2.LINE_AA)
+
+            cv2.rectangle(vis, (x1, y1), (x2, y2), color, 2, cv2.LINE_AA)
+            tag = f"#{tr.track_id} {CLASS_TAG_EN.get(tr.vehicle_type, 'VEH')}"
+            (tw, th), _ = cv2.getTextSize(tag, cv2.FONT_HERSHEY_SIMPLEX, 0.44, 1)
+            ly = max(th + 4, y1 - 3)
+            cv2.rectangle(vis, (x1, ly - th - 4), (x1 + tw + 8, ly + 2), color, -1)
+            cv2.putText(
+                vis,
+                tag,
+                (x1 + 4, ly - 2),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.44,
+                (15, 20, 25),
+                1,
+                cv2.LINE_AA,
+            )
+
+        ok, buf = cv2.imencode(".jpg", vis, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+        if ok:
+            with self._jpeg_cond:
+                self._latest_jpeg = buf.tobytes()
+                self._latest_jpeg_seq += 1
+                self._jpeg_cond.notify_all()

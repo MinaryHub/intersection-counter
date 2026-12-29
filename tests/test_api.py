@@ -1,0 +1,61 @@
+"""FastAPI REST · MJPEG 스냅샷 · 프리셋 전환 · 엑셀/CSV 다운로드 통합 테스트."""
+
+from __future__ import annotations
+
+import time
+from fastapi.testclient import TestClient
+
+from app.main import app
+
+
+def test_api_end_to_end_flow() -> None:
+    with TestClient(app) as client:
+        # 1) 메인 대시보드 HTML 로드
+        r_html = client.get("/")
+        assert r_html.status_code == 200
+        assert "교차로 다방향 교통량 관제 시스템" in r_html.text
+
+        # 2) 기본 설정 조회
+        r_cfg = client.get("/api/config")
+        assert r_cfg.status_code == 200
+        assert r_cfg.json()["intersection_mode"] in ("4way", "3way", "custom")
+
+        # 3) 고속 시뮬레이션으로 잠시 구동하여 실시간 프레임 및 카운팅 파이프라인 확인
+        cfg = r_cfg.json()
+        cfg["camera"]["source_type"] = "simulator"
+        cfg["camera"]["simulator_density"] = "high"
+        r_put = client.put("/api/config", json=cfg)
+        assert r_put.status_code == 200
+
+        time.sleep(1.2)
+
+        # 4) 실시간 통계 및 시스템 헬스 조회
+        r_stats = client.get("/api/stats")
+        assert r_stats.status_code == 200
+        payload = r_stats.json()
+        assert "summary" in payload and "health" in payload
+        assert payload["health"]["camera_connected"] is True
+
+        # 5) 정지 스냅샷 JPEG 확인
+        r_snap = client.get("/api/snapshot.jpg")
+        assert r_snap.status_code == 200
+        assert r_snap.headers["content-type"] == "image/jpeg"
+        assert len(r_snap.content) > 2000
+
+        # 6) 삼거리(3지) 프리셋 전환 후 사거리(4지) 복귀 검증
+        r_3w = client.post("/api/preset/3way")
+        assert r_3w.status_code == 200
+        assert len(r_3w.json()["config"]["gates"]) == 3
+
+        r_4w = client.post("/api/preset/4way")
+        assert r_4w.status_code == 200
+        assert len(r_4w.json()["config"]["gates"]) == 4
+
+        # 7) CSV 및 XLSX 다운로드 확인
+        r_csv = client.get("/api/export/csv")
+        assert r_csv.status_code == 200
+        assert r_csv.content.startswith(b"\xef\xbb\xbf")
+
+        r_xlsx = client.get("/api/export/xlsx")
+        assert r_xlsx.status_code == 200
+        assert len(r_xlsx.content) > 3000
