@@ -25,8 +25,21 @@ sys.path.insert(0, str(ROOT))
 
 from app.version import get_version_info, parse_version_tuple, read_release_version  # noqa: E402
 
-EXCLUDE_TOP = {".git", ".venv", "venv", "data", "bin", "vendor", "dist", ".pytest_cache", "__pycache__"}
-EXCLUDE_SUFFIXES = {".onnx", ".part", ".pyc", ".pyo"}
+EXCLUDE_TOP = {
+    ".git",
+    ".venv",
+    "venv",
+    "data",
+    "bin",
+    "vendor",
+    "dist",
+    "build",
+    "artifacts",
+    "release_out",
+    ".pytest_cache",
+    "__pycache__",
+}
+EXCLUDE_SUFFIXES = {".onnx", ".aar", ".jks", ".keystore", ".part", ".pyc", ".pyo"}
 
 
 for _stream in (sys.stdout, sys.stderr):
