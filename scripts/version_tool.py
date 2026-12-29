@@ -29,6 +29,15 @@ EXCLUDE_TOP = {".git", ".venv", "venv", "data", "bin", "vendor", "dist", ".pytes
 EXCLUDE_SUFFIXES = {".onnx", ".part", ".pyc", ".pyo"}
 
 
+for _stream in (sys.stdout, sys.stderr):
+    _reconf = getattr(_stream, "reconfigure", None)
+    if callable(_reconf):
+        try:
+            _reconf(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
 def cmd_show() -> None:
     print(json.dumps(get_version_info(), ensure_ascii=False, indent=2))
 

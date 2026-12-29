@@ -27,7 +27,11 @@ UninstallDisplayIcon={app}\IntersectionCounter.exe
 PrivilegesRequiredOverridesAllowed=dialog
 
 [Languages]
+#if FileExists(AddBackslash(CompilerPath) + "Languages\Korean.isl")
 Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
+#elif FileExists(AddBackslash(CompilerPath) + "Languages\Unofficial\Korean.isl")
+Name: "korean"; MessagesFile: "compiler:Languages\Unofficial\Korean.isl"
+#endif
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]

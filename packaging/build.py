@@ -28,9 +28,19 @@ from app.detector import MODEL_URLS  # noqa: E402
 from app.version import read_release_version  # noqa: E402
 
 
+for _stream in (sys.stdout, sys.stderr):
+    _reconf = getattr(_stream, "reconfigure", None)
+    if callable(_reconf):
+        try:
+            _reconf(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
 def run(*cmd: str, cwd: Path = ROOT) -> None:
     print("+", " ".join(cmd), flush=True)
-    subprocess.run(list(cmd), cwd=str(cwd), check=True)
+    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+    subprocess.run(list(cmd), cwd=str(cwd), env=env, check=True)
 
 
 def prepare_bundled_assets() -> None:
@@ -79,13 +89,17 @@ def package_platform_archives(version: str) -> list[Path]:
                     zf.write(item, arc)
         made.append(zip_out)
 
-        # 2) Inno Setup 설치 파일 (.exe)
+        # 2) Inno Setup 설치 파일 (.exe) — ISCC가 한글 문자열을 UTF-8로 파싱하도록 UTF-8 BOM 보장
         iscc = shutil.which("iscc") or r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
         if Path(iscc).is_file():
+            iss_path = ROOT / "packaging" / "windows" / "intersection_counter.iss"
+            raw_iss = iss_path.read_bytes()
+            if not raw_iss.startswith(b"\xef\xbb\xbf"):
+                iss_path.write_bytes(b"\xef\xbb\xbf" + raw_iss)
             run(
                 str(iscc),
                 f"/DAppVersion={version}",
-                str(ROOT / "packaging" / "windows" / "intersection_counter.iss"),
+                str(iss_path),
             )
             setup_exe = dist / f"IntersectionCounter-Setup-{version}.exe"
             if setup_exe.is_file():

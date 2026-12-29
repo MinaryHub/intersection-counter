@@ -13,6 +13,10 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
+
 jobs:
   desktop:
     name: Build (${{ matrix.os }})
@@ -75,11 +79,20 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Ensure Android SDK platform and build-tools
+        run: |
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          echo "Using Android SDK: $SDK"
+          if ! ls "$SDK"/platforms/android-* >/dev/null 2>&1 || ! ls "$SDK"/build-tools/* >/dev/null 2>&1; then
+            SDKMGR=$(ls "$SDK"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+            (yes || true) | "$SDKMGR" --licenses >/dev/null || true
+            "$SDKMGR" "platforms;android-35" "build-tools;35.0.0"
+          fi
+          ls -d "$SDK"/platforms/* "$SDK"/build-tools/*
 
       - name: Restore Android signing keystore (if configured)
         if: env.ANDROID_KEYSTORE_BASE64 != ''

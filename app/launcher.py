@@ -30,6 +30,17 @@ from app.updater import RESTART_EXIT_CODE
 from app.version import read_release_version
 
 
+def _configure_utf8_stdio() -> None:
+    """Windows 기본 콘솔/파이프(cp949·cp1252) 환경에서도 한글 로그 출력 시 UnicodeEncodeError가 발생하지 않도록 보장한다."""
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def _pick_free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
@@ -38,10 +49,11 @@ def _pick_free_port() -> int:
 
 def run_selftest() -> int:
     """패키징된 바이너리가 실제 BangDB 사이드카, ONNX 모델, FastAPI 라우트를 정상 구동하는지 자가 검증한다."""
+    _configure_utf8_stdio()
     ver = read_release_version(get_resource_root())
     print(f"[SELFTEST] IntersectionCounter v{ver} 자가 진단 시작...", flush=True)
 
-    with tempfile.TemporaryDirectory(prefix="ic_selftest_") as tmp_dir:
+    with tempfile.TemporaryDirectory(prefix="ic_selftest_", ignore_cleanup_errors=True) as tmp_dir:
         os.environ["INTERSECTION_DATA_DIR"] = str(Path(tmp_dir) / "data")
         port = _pick_free_port()
         cfg = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning")
@@ -89,7 +101,7 @@ def run_selftest() -> int:
                 )
         finally:
             server.should_exit = True
-            t.join(timeout=6.0)
+            t.join(timeout=10.0)
 
     return 0
 
@@ -115,6 +127,7 @@ def _serve_worker(host: str, port: int, open_browser: bool) -> int:
 
 
 def main() -> int:
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="교차로 다방향 실시간 차량 카운팅 관제 시스템")
     parser.add_argument("--host", default="0.0.0.0", help="바인딩 호스트 (기본: 0.0.0.0)")
     parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8000")), help="웹 대시보드 포트 (기본: 8000)")
