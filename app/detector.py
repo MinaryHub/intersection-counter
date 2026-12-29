@@ -109,6 +109,12 @@ class VehicleONNXDetector:
         self._input_size = 640
 
     def _ensure_model(self, model_filename: str) -> Path:
+        from .paths import get_resource_root
+
+        bundled = get_resource_root() / "models" / model_filename
+        if bundled.is_file() and bundled.stat().st_size > 1_000_000:
+            return bundled
+
         target = self.models_dir / model_filename
         if target.is_file() and target.stat().st_size > 1_000_000:
             return target

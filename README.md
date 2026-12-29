@@ -33,24 +33,31 @@
    - 인터넷이 없는 현장에서도 브라우저(`http://localhost:8000`)로 실시간 영상, 게이트 드래그 편집, O-D 매트릭스, 15분 시간대 그래프를 확인할 수 있습니다.
    - 원클릭으로 **3개 시트 구성 엑셀 보고서(`.xlsx`: 방향별 요약 / 15분 시간대별 추이 / 전체 원본 로그)** 및 한글 깨짐 없는 **UTF-8 BOM CSV(`.csv`)**를 다운로드할 수 있습니다.
 
-## 실행 방법
+## 다운로드 및 실행 방법 ([GitHub Releases](https://github.com/MinaryHub/intersection-counter/releases))
 
-### Windows 노트북 / 미니 PC
-1. Python 3.10 이상 설치
-2. `run_windows.bat` 더블클릭 (가상환경 자동 설치, 브라우저 자동 실행, 자동 업데이트 및 비정상 종료 시 자동 재시작)
+### 1. 독립 실행 릴리스 설치 (Python · Go 별도 설치 불필요)
+- **Windows (`IntersectionCounter-Setup-<버전>.exe` / `-windows-x86_64.zip`)**:
+  - 인스톨러 실행 또는 포터블 압축 해제 후 `IntersectionCounter.exe`를 실행하면 내장 `BangDB`·`YOLOv8n ONNX`가 즉시 가동되며 기본 브라우저 대시보드가 열립니다. 데이터는 `%LOCALAPPDATA%\IntersectionCounter\data`에 안전하게 분리 저장됩니다.
+- **Linux (`IntersectionCounter-<버전>-linux-x86_64.tar.gz`)**:
+  ```bash
+  tar -xzf IntersectionCounter-*-linux-x86_64.tar.gz
+  ./IntersectionCounter/IntersectionCounter
+  ```
+- **Android (`IntersectionCounter-<버전>-android.apk`)**:
+  - Android 7.0(API 24) 이상 스마트폰·태블릿에 APK 설치 후 실행합니다.
+  - `BangDB` 공식 Android 네이티브 시계열 엔진(`bangdb-0.8.104.aar`)이 내장되어 **후면 망원 카메라 단독 카운팅**, **온디바이스 삼거리·사거리 시뮬레이터**, **현장 미니PC(`http://<IP>:8000`) 원격 실시간 관제** 및 **한글 Excel CSV 공유**를 모두 지원합니다.
 
-### Linux 노트북 / 미니 PC
-```bash
-chmod +x run_linux.sh
-./run_linux.sh
-```
+### 2. 소스 코드에서 직접 실행
+- **Windows**: `run_windows.bat` 더블클릭
+- **Linux**: `chmod +x run_linux.sh && ./run_linux.sh`
 
-## 버전 관리 및 배포 패키징
+## 버전 관리 및 멀티플랫폼 빌드
 
 ```bash
 python scripts/version_tool.py show                       # 현재 버전 및 Git 커밋 정보 확인
 python scripts/version_tool.py bump patch --note "개선 내용"  # VERSION 및 CHANGELOG.md 자동 갱신
-python scripts/version_tool.py package                    # dist/ 배포용 .zip, .tar.gz, SHA256SUMS 생성
+python packaging/build.py                                 # 현재 OS용 독립 실행 번들 빌드 및 --selftest 자가 진단
+(cd android && ./gradlew --no-daemon lintRelease dist)    # Android 릴리스 APK 빌드 (dist/IntersectionCounter-*-android.apk)
 ```
 
 ## 현장 촬영 및 세팅 팁 (수 일 연속 조사 시)

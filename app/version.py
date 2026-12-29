@@ -8,8 +8,10 @@ import re
 import subprocess
 from typing import Any
 
+from .paths import get_resource_root
+
 GITHUB_REPO = "MinaryHub/intersection-counter"
-BASE_DIR = Path(__file__).resolve().parent.parent
+BASE_DIR = get_resource_root()
 VERSION_FILE = BASE_DIR / "VERSION"
 
 

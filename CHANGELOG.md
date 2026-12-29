@@ -2,6 +2,14 @@
 
 이 프로젝트의 주요 변경 사항은 이 문서에 기록됩니다. 버전 규칙은 [Semantic Versioning](https://semver.org/lang/ko/)을 따릅니다.
 
+## [1.2.0] - 2026-12-29
+
+### 추가됨 (Added)
+- **Windows · Linux · Android 3대 플랫폼 공식 릴리스 패키징**:
+  - **Windows (`IntersectionCounter-Setup-<ver>.exe` / `-windows-x86_64.zip`)**: Python·Go 미설치 PC에서도 즉시 구동되는 PyInstaller 독립 실행 파일 및 한국어/영어 Inno Setup 인스톨러(`BangDB` 및 `yolov8n.onnx` 기본 내장, 사용자 데이터 `%LOCALAPPDATA%\IntersectionCounter` 무손실 분리 보관).
+  - **Linux (`IntersectionCounter-<ver>-linux-x86_64.tar.gz`)**: 현장 미니PC용 독립 실행 번들(`--selftest` 자가 진단 및 무중단 워치독 런처 내장).
+  - **Android (`IntersectionCounter-<ver>-android.apk`)**: `BangDB` 공식 Android 네이티브 라이브러리(`bangdb-0.8.104.aar`, `USING timeseries`)를 내장하여 스마트폰 후면 카메라·시뮬레이터 단독 카운팅과 현장 미니PC 원격 실시간 관제를 모두 지원하는 네이티브 앱 추가.
+
 ## [1.1.0] - 2026-12-29
 
 ### 추가됨 (Added)

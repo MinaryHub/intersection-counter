@@ -56,10 +56,20 @@ def ensure_bangdb_binary(project_root: Path) -> Path:
     if env_bin and Path(env_bin).is_file():
         return Path(env_bin)
 
+    from .paths import get_resource_root, get_writable_root
+
     is_win = platform.system().lower() == "windows"
-    bin_dir = project_root / "bin"
+    exe_name = "bangdb.exe" if is_win else "bangdb"
+
+    # PyInstaller 번들 내부에 사전 포함된 BangDB 바이너리 우선 확인
+    for cand_root in (get_resource_root(), project_root):
+        cand = cand_root / "bin" / exe_name
+        if cand.is_file() and cand.stat().st_size > 100_000:
+            return cand
+
+    bin_dir = get_writable_root() / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
-    target = bin_dir / ("bangdb.exe" if is_win else "bangdb")
+    target = bin_dir / exe_name
     if target.is_file() and target.stat().st_size > 100_000:
         return target
 

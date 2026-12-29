@@ -203,15 +203,22 @@ class AutoUpdateManager:
                 tar_asset_url = ""
                 sums_url = ""
                 tar_name = ""
+                frozen_win = bool(getattr(sys, "frozen", False) and sys.platform == "win32")
                 for a in assets:
                     aname = str(a.get("name", ""))
+                    low = aname.lower()
                     burl = str(a.get("browser_download_url", ""))
-                    if aname == "SHA256SUMS":
+                    if aname in ("SHA256SUMS", "SHA256SUMS.txt"):
                         sums_url = burl
-                    elif aname.endswith(".tar.gz") and "intersection-counter" in aname:
+                    elif frozen_win and low.startswith("intersectioncounter-setup-") and low.endswith(".exe"):
                         tar_asset_url = burl
                         tar_name = aname
-                    elif not tar_asset_url and aname.endswith(".zip") and "intersection-counter" in aname:
+                    elif not frozen_win and low.endswith(".tar.gz") and ("intersection-counter" in low or "intersectioncounter" in low):
+                        # 소스 모드에서는 소스 타르볼 우선, 없으면 리눅스 번들 허용
+                        if "intersection-counter-" in low or not tar_asset_url:
+                            tar_asset_url = burl
+                            tar_name = aname
+                    elif not tar_asset_url and low.endswith(".zip") and ("intersection-counter" in low or "intersectioncounter" in low):
                         tar_asset_url = burl
                         tar_name = aname
 
@@ -396,6 +403,15 @@ class AutoUpdateManager:
                 raise RuntimeError(
                     f"SHA-256 무결성 검증 실패 (예상: {sha_expected[:12]}..., 실제: {actual_sha[:12]}...)"
                 )
+
+        if archive_url.lower().endswith(".exe") and sys.platform == "win32":
+            installer_path = Path(tempfile.gettempdir()) / f"IntersectionCounter-Update-{int(time.time())}.exe"
+            installer_path.write_bytes(raw_bytes)
+            subprocess.Popen(
+                [str(installer_path), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],
+                close_fds=True,
+            )
+            return
 
         with tempfile.TemporaryDirectory(prefix="ic_update_") as tmp_dir:
             tmp_path = Path(tmp_dir)

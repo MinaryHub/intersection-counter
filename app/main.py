@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from .models import IntersectionMode, SystemConfig, default_gates_for_mode
+from .paths import get_resource_root, get_writable_root
 from .pipeline import IntersectionPipeline
 from .version import get_version_info, read_release_version
 
@@ -25,9 +26,10 @@ logging.basicConfig(
 )
 logger = logging.getLogger("intersection.server")
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-STATIC_DIR = BASE_DIR / "static"
-UPLOAD_DIR = BASE_DIR / "data" / "uploads"
+RESOURCE_DIR = get_resource_root()
+WRITABLE_DIR = get_writable_root()
+STATIC_DIR = RESOURCE_DIR / "static"
+UPLOAD_DIR = WRITABLE_DIR / "data" / "uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 _pipeline: IntersectionPipeline | None = None
@@ -42,9 +44,13 @@ def get_pipeline() -> IntersectionPipeline:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _pipeline
-    _pipeline = IntersectionPipeline(BASE_DIR)
+    _pipeline = IntersectionPipeline(WRITABLE_DIR)
     _pipeline.start()
-    logger.info("교차로 실시간 차량 카운팅 서버 시작 완료 (v%s, Base: %s)", read_release_version(), BASE_DIR)
+    logger.info(
+        "교차로 실시간 차량 카운팅 서버 시작 완료 (v%s, Data: %s)",
+        read_release_version(),
+        WRITABLE_DIR,
+    )
     try:
         yield
     finally:

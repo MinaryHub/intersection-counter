@@ -1,0 +1,83 @@
+plugins {
+    id 'com.android.application'
+}
+
+def baseVersion = rootProject.file('../VERSION').getText('UTF-8').trim().replaceFirst(/^v/, '')
+def parts = baseVersion.tokenize('.')*.toInteger()
+while (parts.size() < 3) { parts << 0 }
+def (major, minor, patch) = [parts[0], parts[1], parts[2]]
+def buildNum = System.getenv('INTERSECTION_BUILD_NUMBER')
+def fullVersion = buildNum ? "${baseVersion}.${buildNum}" : baseVersion
+
+def keystorePath = System.getenv('INTERSECTION_ANDROID_KEYSTORE')
+def bangAarFile = file('libs/bangdb.aar')
+def bangReleaseUrl = 'https://github.com/MinaryHub/BangDB/releases/download/v0.8.104/bangdb-0.8.104.aar'
+
+tasks.register('ensureBangDBAar') {
+    outputs.file(bangAarFile)
+    doLast {
+        if (!bangAarFile.exists() || bangAarFile.length() < 100000L) {
+            bangAarFile.parentFile.mkdirs()
+            logger.lifecycle("Downloading BangDB Android AAR from ${bangReleaseUrl} ...")
+            new URL(bangReleaseUrl).withInputStream { ins ->
+                bangAarFile.withOutputStream { outs -> outs << ins }
+            }
+        }
+    }
+}
+
+tasks.named('preBuild') {
+    dependsOn('ensureBangDBAar')
+}
+
+android {
+    namespace = 'io.github.minaryhub.intersectioncounter'
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = 'io.github.minaryhub.intersectioncounter'
+        minSdk = 24
+        targetSdk = 35
+        versionCode = major * 1000000 + minor * 1000 + patch
+        versionName = fullVersion
+    }
+
+    signingConfigs {
+        if (keystorePath) {
+            release {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv('INTERSECTION_ANDROID_KEYSTORE_PASSWORD')
+                keyAlias = System.getenv('INTERSECTION_ANDROID_KEY_ALIAS') ?: 'intersectioncounter'
+                keyPassword = System.getenv('INTERSECTION_ANDROID_KEY_PASSWORD') ?: System.getenv('INTERSECTION_ANDROID_KEYSTORE_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled = false
+            signingConfig = keystorePath ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError = true
+        disable 'OldTargetApi', 'GradleDependency', 'AndroidGradlePluginVersion', 'SetJavaScriptEnabled'
+    }
+}
+
+dependencies {
+    implementation files('libs/bangdb.aar')
+}
+
+tasks.register('dist', Copy) {
+    dependsOn 'assembleRelease'
+    from layout.buildDirectory.file('outputs/apk/release/app-release.apk')
+    into rootProject.file('../dist')
+    rename { "IntersectionCounter-${fullVersion}-android.apk" }
+}

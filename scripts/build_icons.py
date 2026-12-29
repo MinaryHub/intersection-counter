@@ -177,7 +177,29 @@ def main() -> None:
     shutil.copy2(ASSETS_DIR / "app.ico", STATIC_DIR / "favicon.ico")
     master_512.save(STATIC_DIR / "icon-512.png", format="PNG", optimize=True)
     icon_192.save(STATIC_DIR / "icon-192.png", format="PNG", optimize=True)
-    print("아이콘 생성 완료: assets/icon.svg, assets/icon.png, assets/app.ico, static/favicon.*")
+
+    # 3) Android 네이티브 앱 런처 mipmap 아이콘 세트 및 WebView 아이콘
+    android_main = ROOT / "android" / "app" / "src" / "main"
+    if android_main.is_dir():
+        android_assets = android_main / "assets"
+        android_assets.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ASSETS_DIR / "icon.svg", android_assets / "icon.svg")
+
+        mipmaps = {
+            "mipmap-mdpi": 48,
+            "mipmap-hdpi": 72,
+            "mipmap-xhdpi": 96,
+            "mipmap-xxhdpi": 144,
+            "mipmap-xxxhdpi": 192,
+        }
+        for folder, px in mipmaps.items():
+            mdir = android_main / "res" / folder
+            mdir.mkdir(parents=True, exist_ok=True)
+            resized = master_512.resize((px, px), Image.Resampling.LANCZOS)
+            resized.save(mdir / "ic_launcher.png", format="PNG", optimize=True)
+            resized.save(mdir / "ic_launcher_round.png", format="PNG", optimize=True)
+
+    print("아이콘 생성 완료: assets/*, static/favicon.*, android/res/mipmap-*")
 
 
 if __name__ == "__main__":

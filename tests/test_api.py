@@ -27,11 +27,15 @@ def test_api_end_to_end_flow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         assert r_man.status_code == 200
         assert "icons" in r_man.json()
 
+        from app.version import read_release_version
+
+        expected_ver = read_release_version()
+
         # 2) 버전 및 자동 업데이트 설정 API 검증
         r_ver = client.get("/api/version")
         assert r_ver.status_code == 200
         vdata = r_ver.json()
-        assert vdata["version"] == "1.1.0"
+        assert vdata["version"] == expected_ver
         assert vdata["repository"] == "MinaryHub/intersection-counter"
 
         r_pref = client.put(
@@ -58,7 +62,7 @@ def test_api_end_to_end_flow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         payload = r_stats.json()
         assert "summary" in payload and "health" in payload
         assert payload["health"]["camera_connected"] is True
-        assert payload["health"]["app_version"] == "1.1.0"
+        assert payload["health"]["app_version"] == expected_ver
 
         # 5) 정지 스냅샷 JPEG 확인
         r_snap = client.get("/api/snapshot.jpg")

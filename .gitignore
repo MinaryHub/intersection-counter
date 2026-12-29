@@ -8,6 +8,7 @@ __pycache__/
 # Auto-downloaded / locally built binaries & weights
 bin/
 vendor/
+build/
 dist/
 models/*.onnx
 models/*.part
@@ -20,3 +21,11 @@ data/
 Thumbs.db
 .vscode/
 .idea/
+
+# Android build outputs & auto-fetched AAR
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/libs/*.aar
+

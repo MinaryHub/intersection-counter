@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#111b27" />
+      <stop offset="100%" stop-color="#0a1017" />
+    </linearGradient>
+    <clipPath id="squircleClip">
+      <rect x="16" y="16" width="480" height="480" rx="108" ry="108" />
+    </clipPath>
+  </defs>
+
+  <!-- Outer Rounded Squircle Background -->
+  <rect x="16" y="16" width="480" height="480" rx="108" ry="108" fill="url(#bgGrad)" />
+
+  <!-- Clipped 4-Way Intersection Scene -->
+  <g clip-path="url(#squircleClip)">
+    <!-- Subtle Urban Corner Blocks -->
+    <rect x="16" y="16" width="166" height="166" fill="#15202d" />
+    <rect x="330" y="16" width="166" height="166" fill="#15202d" />
+    <rect x="16" y="330" width="166" height="166" fill="#15202d" />
+    <rect x="330" y="330" width="166" height="166" fill="#15202d" />
+
+    <!-- Road Asphalt Cross -->
+    <rect x="182" y="16" width="148" height="480" fill="#1c2836" />
+    <rect x="16" y="182" width="480" height="148" fill="#1c2836" />
+
+    <!-- Road Curbs -->
+    <path d="M182 16 V182 H16 M330 16 V182 H496 M16 330 H182 V496 M496 330 H330 V496"
+          fill="none" stroke="#2c3e53" stroke-width="4" stroke-linejoin="round" />
+
+    <!-- Center Double Divider Lines -->
+    <line x1="256" y1="28" x2="256" y2="146" stroke="#475b73" stroke-width="3" stroke-dasharray="12 10" />
+    <line x1="256" y1="366" x2="256" y2="484" stroke="#475b73" stroke-width="3" stroke-dasharray="12 10" />
+    <line x1="28" y1="256" x2="146" y2="256" stroke="#475b73" stroke-width="3" stroke-dasharray="12 10" />
+    <line x1="366" y1="256" x2="484" y2="256" stroke="#475b73" stroke-width="3" stroke-dasharray="12 10" />
+
+    <!-- 4 Directional Counting Gate Lines (N, E, S, W) -->
+    <!-- North Gate (Sky Blue) -->
+    <line x1="190" y1="154" x2="322" y2="154" stroke="#38bdf8" stroke-width="7" stroke-linecap="round" />
+    <!-- East Gate (Amber) -->
+    <line x1="358" y1="190" x2="358" y2="322" stroke="#fbbf24" stroke-width="7" stroke-linecap="round" />
+    <!-- South Gate (Emerald) -->
+    <line x1="190" y1="358" x2="322" y2="358" stroke="#34d399" stroke-width="7" stroke-linecap="round" />
+    <!-- West Gate (Coral) -->
+    <line x1="154" y1="190" x2="154" y2="322" stroke="#fb7185" stroke-width="7" stroke-linecap="round" />
+
+    <!-- Vehicle Trajectory 1: South -> North Straight (Emerald -> Sky) -->
+    <path d="M286 436 L286 106" fill="none" stroke="#38bdf8" stroke-width="7" stroke-linecap="round" opacity="0.92" />
+    <polygon points="286,84 272,110 300,110" fill="#38bdf8" />
+
+    <!-- Vehicle Trajectory 2: West -> South Right/Left Curve (Amber Turn) -->
+    <path d="M88 286 L186 286 Q230 286 230 330 L230 422"
+          fill="none" stroke="#fbbf24" stroke-width="7" stroke-linecap="round" opacity="0.95" />
+    <polygon points="230,442 216,416 244,416" fill="#fbbf24" />
+
+    <!-- Tracked Vehicle Bounding Capsules -->
+    <rect x="270" y="198" width="32" height="52" rx="8" fill="#0d1722" stroke="#38bdf8" stroke-width="5" />
+    <rect x="276" y="207" width="20" height="14" rx="3" fill="#38bdf8" opacity="0.85" />
+
+    <rect x="158" y="270" width="48" height="32" rx="8" fill="#0d1722" stroke="#fbbf24" stroke-width="5" />
+    <rect x="184" y="276" width="13" height="20" rx="3" fill="#fbbf24" opacity="0.85" />
+  </g>
+
+  <!-- Telephoto Camera / AI ROI Viewfinder Corner Brackets -->
+  <g fill="none" stroke="#e2e8f0" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" opacity="0.9">
+    <path d="M74 110 V74 H110" />
+    <path d="M402 74 H438 V110" />
+    <path d="M74 402 V438 H110" />
+    <path d="M402 438 H438 V402" />
+  </g>
+
+  <!-- Outer Squircle Precision Border -->
+  <rect x="16" y="16" width="480" height="480" rx="108" ry="108"
+        fill="none" stroke="#334860" stroke-width="5" />
+</svg>

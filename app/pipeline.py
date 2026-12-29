@@ -84,9 +84,11 @@ class IntersectionPipeline:
             max_lost_frames=self._cfg.inference.max_lost_frames,
             min_hits=self._cfg.inference.min_track_frames,
         )
+        from .paths import get_resource_root
+
         self.counter = IntersectionCounter(self._cfg)
         self.updater = AutoUpdateManager(
-            root_dir=self.base_dir,
+            root_dir=get_resource_root(),
             load_prefs_fn=lambda: self.db.load_json_setting("update_preferences"),
             save_prefs_fn=lambda d: self.db.save_json_setting("update_preferences", d),
             on_log_fn=self.db.log_event,
