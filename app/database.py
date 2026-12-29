@@ -133,22 +133,22 @@ class TrafficDatabase:
             "db_restarts": self.client.restart_count,
         }
 
-    def load_system_config(self) -> SystemConfig | None:
+    def load_json_setting(self, key: str) -> dict[str, Any] | None:
         with self._lock:
             rows = self.client.query(
                 "SELECT value_json FROM system_settings WHERE key = ?",
-                ["active_config"],
+                [key],
             )
         if not rows:
             return None
         try:
-            data = json.loads(str(rows[0]["value_json"]))
-            return SystemConfig.from_dict(data)
+            val = json.loads(str(rows[0]["value_json"]))
+            return val if isinstance(val, dict) else None
         except Exception:
             return None
 
-    def save_system_config(self, cfg: SystemConfig) -> None:
-        payload = json.dumps(cfg.to_dict(), ensure_ascii=False)
+    def save_json_setting(self, key: str, data: dict[str, Any]) -> None:
+        payload = json.dumps(data, ensure_ascii=False)
         now = time.time()
         with self._lock:
             self.client.exec(
@@ -157,8 +157,20 @@ class TrafficDatabase:
                 VALUES (?, ?, ?)
                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at
                 """,
-                ["active_config", payload, now],
+                [key, payload, now],
             )
+
+    def load_system_config(self) -> SystemConfig | None:
+        data = self.load_json_setting("active_config")
+        if not data:
+            return None
+        try:
+            return SystemConfig.from_dict(data)
+        except Exception:
+            return None
+
+    def save_system_config(self, cfg: SystemConfig) -> None:
+        self.save_json_setting("active_config", cfg.to_dict())
         if cfg.session_name != self._active_session:
             self.hydrate_session(cfg.session_name)
 

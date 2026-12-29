@@ -998,7 +998,137 @@
       .replace(/"/g, "&quot;");
   }
 
+  // ── 버전 관리 및 GitHub 자동 업데이트 제어 ──
+  const updateEls = {
+    badge: document.getElementById("btn-version-badge"),
+    currVer: document.getElementById("lbl-current-version"),
+    pill: document.getElementById("lbl-update-pill"),
+    detail: document.getElementById("lbl-update-detail"),
+    chkAutoCheck: document.getElementById("chk-auto-check-update"),
+    chkAutoApply: document.getElementById("chk-auto-apply-update"),
+    btnCheck: document.getElementById("btn-check-update"),
+    btnApply: document.getElementById("btn-apply-update"),
+    box: document.getElementById("update-management-box"),
+  };
+
+  function renderUpdateStatus(st, bangVer) {
+    if (!st) return;
+    const vinfo = st.version_info || {};
+    const disp = vinfo.display_version || `v${st.current_version || "1.1.0"}`;
+    const dbPart = bangVer ? ` · BangDB v${bangVer}` : "";
+    if (updateEls.currVer) {
+      updateEls.currVer.textContent = `현재 ${disp}${dbPart}`;
+    }
+    if (updateEls.badge) {
+      if (st.update_available) {
+        updateEls.badge.textContent = `v${st.current_version} → v${st.latest_version} 업데이트`;
+        updateEls.badge.classList.add("has-update");
+      } else {
+        updateEls.badge.textContent = `v${st.current_version || "1.1.0"}`;
+        updateEls.badge.classList.remove("has-update");
+      }
+    }
+    if (updateEls.pill) {
+      updateEls.pill.textContent = st.update_available ? `신규 v${st.latest_version}` : "최신 버전";
+      updateEls.pill.classList.toggle("available", Boolean(st.update_available));
+    }
+    if (updateEls.btnApply) {
+      updateEls.btnApply.classList.toggle("hidden", !st.update_available);
+    }
+    if (updateEls.detail) {
+      if (st.last_error) {
+        updateEls.detail.textContent = st.last_error;
+      } else if (st.update_available) {
+        const note = st.release_notes ? ` (${st.release_notes.slice(0, 90)})` : "";
+        updateEls.detail.textContent = `새 버전 v${st.latest_version} 설치가 가능합니다${note}. BangDB 데이터는 안전하게 보존됩니다.`;
+      } else if (st.last_checked_ts > 0) {
+        const dt = new Date(st.last_checked_ts * 1000).toLocaleTimeString("ko-KR");
+        updateEls.detail.textContent = `마지막 확인: ${dt} · 현재 최신 버전(v${st.current_version})을 실행 중입니다.`;
+      }
+    }
+    if (st.preferences) {
+      if (updateEls.chkAutoCheck) updateEls.chkAutoCheck.checked = Boolean(st.preferences.auto_check);
+      if (updateEls.chkAutoApply) updateEls.chkAutoApply.checked = Boolean(st.preferences.auto_apply);
+    }
+  }
+
+  async function loadVersionAndUpdateStatus() {
+    try {
+      const info = await fetchJson("/api/version");
+      renderUpdateStatus(info.update, info.bangdb_version);
+    } catch (_) {}
+  }
+
+  if (updateEls.badge) {
+    updateEls.badge.addEventListener("click", () => {
+      el.sideTabSettings.click();
+      if (updateEls.box) updateEls.box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+  }
+
+  async function saveUpdatePrefs() {
+    try {
+      const res = await fetchJson("/api/update/preferences", {
+        method: "PUT",
+        body: JSON.stringify({
+          auto_check: updateEls.chkAutoCheck.checked,
+          auto_apply: updateEls.chkAutoApply.checked,
+          check_interval_hours: 6.0,
+        }),
+      });
+      renderUpdateStatus(res.status);
+      showToast("자동 업데이트 정책이 BangDB에 저장되었습니다.");
+    } catch (err) {
+      showToast(`업데이트 설정 저장 실패: ${err.message}`);
+    }
+  }
+
+  if (updateEls.chkAutoCheck) updateEls.chkAutoCheck.addEventListener("change", saveUpdatePrefs);
+  if (updateEls.chkAutoApply) updateEls.chkAutoApply.addEventListener("change", saveUpdatePrefs);
+
+  if (updateEls.btnCheck) {
+    updateEls.btnCheck.addEventListener("click", async () => {
+      updateEls.btnCheck.disabled = true;
+      updateEls.btnCheck.textContent = "확인 중...";
+      try {
+        const res = await fetchJson("/api/update/check", { method: "POST" });
+        renderUpdateStatus(res.status);
+        showToast(
+          res.status.update_available
+            ? `새 버전 v${res.status.latest_version} 업데이트가 있습니다!`
+            : `현재 최신 버전(v${res.status.current_version})입니다.`
+        );
+      } catch (err) {
+        showToast(`업데이트 확인 실패: ${err.message}`);
+      } finally {
+        updateEls.btnCheck.disabled = false;
+        updateEls.btnCheck.textContent = "지금 업데이트 확인";
+      }
+    });
+  }
+
+  if (updateEls.btnApply) {
+    updateEls.btnApply.addEventListener("click", async () => {
+      const ok = window.confirm(
+        "새 버전을 다운로드하여 패치하고 서버를 즉시 재기동할까요?\n(BangDB 통과 통계 및 설정 데이터는 100% 그대로 유지됩니다.)"
+      );
+      if (!ok) return;
+      updateEls.btnApply.disabled = true;
+      updateEls.btnApply.textContent = "패치 및 재기동 중...";
+      try {
+        const res = await fetchJson("/api/update/apply", { method: "POST" });
+        showToast(`v${res.new_version} 업데이트 적용 완료 — 서버 재기동 후 자동 재연결됩니다.`);
+        setTimeout(() => location.reload(), 3200);
+      } catch (err) {
+        showToast(`업데이트 설치 오류: ${err.message}`);
+        updateEls.btnApply.disabled = false;
+        updateEls.btnApply.textContent = "새 버전 설치 및 재기동";
+      }
+    });
+  }
+
   // 부팅
   loadConfig().catch((e) => showToast(`초기 로드 오류: ${e.message}`));
+  loadVersionAndUpdateStatus();
   connectWebSocket();
 })();

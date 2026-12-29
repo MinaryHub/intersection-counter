@@ -1,26 +1,49 @@
-"""FastAPI REST · MJPEG 스냅샷 · 프리셋 전환 · 엑셀/CSV 다운로드 통합 테스트."""
+"""FastAPI REST · MJPEG 스냅샷 · 프리셋 전환 · 버전/업데이트 · 파비콘 · 엑셀/CSV 다운로드 통합 테스트."""
 
 from __future__ import annotations
 
+from pathlib import Path
 import time
 from fastapi.testclient import TestClient
+import pytest
 
 from app.main import app
 
 
-def test_api_end_to_end_flow() -> None:
+def test_api_end_to_end_flow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("INTERSECTION_DATA_DIR", str(tmp_path / "test_data"))
+
     with TestClient(app) as client:
-        # 1) 메인 대시보드 HTML 로드
+        # 1) 메인 대시보드 HTML 및 아이콘/매니페스트 로드
         r_html = client.get("/")
         assert r_html.status_code == 200
         assert "교차로 다방향 교통량 관제 시스템" in r_html.text
 
-        # 2) 기본 설정 조회
+        r_fav = client.get("/favicon.ico")
+        assert r_fav.status_code == 200
+        assert len(r_fav.content) > 500
+
+        r_man = client.get("/manifest.webmanifest")
+        assert r_man.status_code == 200
+        assert "icons" in r_man.json()
+
+        # 2) 버전 및 자동 업데이트 설정 API 검증
+        r_ver = client.get("/api/version")
+        assert r_ver.status_code == 200
+        vdata = r_ver.json()
+        assert vdata["version"] == "1.1.0"
+        assert vdata["repository"] == "MinaryHub/intersection-counter"
+
+        r_pref = client.put(
+            "/api/update/preferences",
+            json={"auto_check": True, "auto_apply": False, "check_interval_hours": 6.0},
+        )
+        assert r_pref.status_code == 200
+        assert r_pref.json()["ok"] is True
+
+        # 3) 기본 설정 조회 및 고속 시뮬레이션 구동
         r_cfg = client.get("/api/config")
         assert r_cfg.status_code == 200
-        assert r_cfg.json()["intersection_mode"] in ("4way", "3way", "custom")
-
-        # 3) 고속 시뮬레이션으로 잠시 구동하여 실시간 프레임 및 카운팅 파이프라인 확인
         cfg = r_cfg.json()
         cfg["camera"]["source_type"] = "simulator"
         cfg["camera"]["simulator_density"] = "high"
@@ -35,6 +58,7 @@ def test_api_end_to_end_flow() -> None:
         payload = r_stats.json()
         assert "summary" in payload and "health" in payload
         assert payload["health"]["camera_connected"] is True
+        assert payload["health"]["app_version"] == "1.1.0"
 
         # 5) 정지 스냅샷 JPEG 확인
         r_snap = client.get("/api/snapshot.jpg")

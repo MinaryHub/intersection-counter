@@ -5,14 +5,23 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>교차로 원거리 다방향 차량 카운팅 관제 시스템</title>
   <meta name="description" content="삼거리·사거리 원거리 조망 교차로의 방향별(O-D)·회전유형별·4종 차종별 장시간 무중단 실시간 차량 카운팅 및 통계 관제 대시보드" />
+  <meta name="theme-color" content="#121922" />
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+  <link rel="alternate icon" href="/favicon.ico" />
+  <link rel="apple-touch-icon" href="/static/icon-192.png" />
+  <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
   <header class="topbar" role="banner">
     <div class="brand-group">
-      <span class="status-dot" id="conn-dot" title="실시간 서버 연결 상태"></span>
+      <img src="/static/favicon.svg" alt="교차로 카운터 아이콘" class="brand-icon" width="36" height="36" />
       <div>
-        <h1 class="app-title">교차로 다방향 교통량 관제 시스템</h1>
+        <div class="title-row">
+          <span class="status-dot" id="conn-dot" title="실시간 서버 연결 상태"></span>
+          <h1 class="app-title">교차로 다방향 교통량 관제 시스템</h1>
+          <button type="button" class="version-badge mono" id="btn-version-badge" title="버전 및 자동 업데이트 관리 열기">v1.1.0</button>
+        </div>
         <p class="app-subtitle" id="active-session-label">세션 로딩 중...</p>
       </div>
     </div>
@@ -178,7 +187,7 @@
         <div class="panel-header">
           <div class="tab-group" role="tablist">
             <button type="button" class="tab-btn active" id="side-tab-live" data-side="live">시간대 추이 · 실시간 로그</button>
-            <button type="button" class="tab-btn" id="side-tab-settings" data-side="settings">카메라 · 원거리 설정</button>
+            <button type="button" class="tab-btn" id="side-tab-settings" data-side="settings">카메라 · 설정 · 업데이트</button>
           </div>
         </div>
 
@@ -334,6 +343,39 @@
               <button type="button" class="btn btn-danger-outline" id="btn-reset-counts">현재 세션 카운트 초기화</button>
             </div>
           </form>
+
+          <hr class="divider" />
+
+          <!-- 버전 관리 및 GitHub 무손실 자동 업데이트 패널 -->
+          <div class="update-box" id="update-management-box">
+            <div class="update-box-head">
+              <div>
+                <strong class="update-title">버전 관리 · 자동 업데이트</strong>
+                <div class="update-ver-line mono" id="lbl-current-version">현재 v1.1.0 · BangDB v0.8.104</div>
+              </div>
+              <span class="update-state-tag" id="lbl-update-pill">최신 버전</span>
+            </div>
+
+            <p class="update-desc" id="lbl-update-detail">
+              MinaryHub/intersection-counter 저장소와 연동되어 BangDB 데이터(data/) 손실 없이 최신 버전을 유지합니다.
+            </p>
+
+            <div class="field-group">
+              <label class="checkbox-label">
+                <input type="checkbox" id="chk-auto-check-update" checked />
+                <span>백그라운드 신규 릴리스 자동 확인 (6시간 주기)</span>
+              </label>
+              <label class="checkbox-label">
+                <input type="checkbox" id="chk-auto-apply-update" />
+                <span>새 버전 감지 시 자동 다운로드·패치 및 무중단 재기동</span>
+              </label>
+            </div>
+
+            <div class="update-actions">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-check-update">지금 업데이트 확인</button>
+              <button type="button" class="btn btn-primary btn-sm hidden" id="btn-apply-update">새 버전 설치 및 재기동</button>
+            </div>
+          </div>
         </div>
       </div>
     </aside>

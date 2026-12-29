@@ -1,0 +1,49 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies and run tests
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          PYTHONPATH=. pytest -v tests
+
+      - name: Build release packages and SHA256SUMS
+        id: pkg
+        run: |
+          python scripts/version_tool.py package
+          VER=$(tr -d ' \r\n' < VERSION)
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER="${{ steps.pkg.outputs.version }}"
+          TAG="v${VER}"
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" \
+              "dist/intersection-counter-${VER}.zip" \
+              "dist/intersection-counter-${VER}.tar.gz" \
+              "dist/SHA256SUMS" \
+              --title "Intersection Counter v${VER}" \
+              --generate-notes

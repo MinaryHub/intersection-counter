@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .models import IntersectionMode, SystemConfig, default_gates_for_mode
 from .pipeline import IntersectionPipeline
+from .version import get_version_info, read_release_version
 
 logging.basicConfig(
     level=logging.INFO,
@@ -43,7 +44,7 @@ async def lifespan(app: FastAPI):
     global _pipeline
     _pipeline = IntersectionPipeline(BASE_DIR)
     _pipeline.start()
-    logger.info("교차로 실시간 차량 카운팅 서버 시작 완료 (Base: %s)", BASE_DIR)
+    logger.info("교차로 실시간 차량 카운팅 서버 시작 완료 (v%s, Base: %s)", read_release_version(), BASE_DIR)
     try:
         yield
     finally:
@@ -54,7 +55,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="교차로 원거리 다방향 차량 카운팅 시스템",
-    version="1.0.0",
+    version=read_release_version(),
     lifespan=lifespan,
 )
 
@@ -64,6 +65,19 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 @app.get("/", include_in_schema=False)
 async def root_page() -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+async def favicon_ico() -> FileResponse:
+    ico_path = STATIC_DIR / "favicon.ico"
+    if ico_path.is_file():
+        return FileResponse(ico_path, media_type="image/x-icon")
+    return FileResponse(STATIC_DIR / "favicon.svg", media_type="image/svg+xml")
+
+
+@app.get("/manifest.webmanifest", include_in_schema=False)
+async def web_manifest() -> FileResponse:
+    return FileResponse(STATIC_DIR / "manifest.webmanifest", media_type="application/manifest+json")
 
 
 @app.get("/api/config")
@@ -247,3 +261,43 @@ async def api_export_xlsx(session: str | None = Query(default=None)) -> Response
             "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_name}",
         },
     )
+
+
+@app.get("/api/version")
+async def api_get_version() -> dict[str, Any]:
+    p = get_pipeline()
+    return {
+        **get_version_info(),
+        "bangdb_version": p.db.client.version,
+        "update": p.updater.get_status(),
+    }
+
+
+@app.get("/api/update/status")
+async def api_update_status() -> dict[str, Any]:
+    p = get_pipeline()
+    return p.updater.get_status()
+
+
+@app.post("/api/update/check")
+async def api_update_check() -> dict[str, Any]:
+    p = get_pipeline()
+    status = await asyncio.to_thread(p.updater.check_for_updates)
+    return {"ok": True, "status": status}
+
+
+@app.put("/api/update/preferences")
+async def api_update_preferences(payload: dict[str, Any]) -> dict[str, Any]:
+    p = get_pipeline()
+    status = await asyncio.to_thread(p.updater.update_preferences, payload)
+    return {"ok": True, "status": status}
+
+
+@app.post("/api/update/apply")
+async def api_update_apply() -> dict[str, Any]:
+    p = get_pipeline()
+    result = await asyncio.to_thread(p.updater.apply_update, None, True)
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=str(result.get("error", "업데이트 실패")))
+    return result
+

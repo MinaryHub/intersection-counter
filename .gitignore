@@ -8,6 +8,7 @@ __pycache__/
 # Auto-downloaded / locally built binaries & weights
 bin/
 vendor/
+dist/
 models/*.onnx
 models/*.part
 

@@ -1,0 +1,26 @@
+{
+  "name": "교차로 다방향 교통량 관제 시스템",
+  "short_name": "교차로 카운터",
+  "description": "원거리 삼거리·사거리 교차로 다방향(O-D)·차종별 장시간 무중단 실시간 차량 카운팅 관제 시스템",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0b1016",
+  "theme_color": "#121922",
+  "icons": [
+    {
+      "src": "/static/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    },
+    {
+      "src": "/static/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/static/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

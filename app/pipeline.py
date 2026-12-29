@@ -22,6 +22,7 @@ import numpy as np
 import psutil
 
 from .capture import ResilientVideoCapture, discover_usb_cameras
+import os
 from .counter import IntersectionCounter
 from .database import TrafficDatabase
 from .detector import VehicleONNXDetector, compute_effective_roi
@@ -32,6 +33,8 @@ from .models import (
     default_gates_for_mode,
 )
 from .tracker import ByteTracker, TrackedVehicle
+from .updater import RESTART_EXIT_CODE, AutoUpdateManager
+from .version import get_version_info
 
 logger = logging.getLogger("intersection.pipeline")
 
@@ -48,15 +51,16 @@ class IntersectionPipeline:
 
     def __init__(self, base_dir: str | Path) -> None:
         self.base_dir = Path(base_dir)
-        self.data_dir = self.base_dir / "data"
+        env_data_dir = os.environ.get("INTERSECTION_DATA_DIR", "").strip()
+        self.data_dir = Path(env_data_dir) if env_data_dir else (self.base_dir / "data")
         self.models_dir = self.base_dir / "models"
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.models_dir.mkdir(parents=True, exist_ok=True)
 
         self.db = TrafficDatabase(
             self.data_dir / "traffic_counts.bangdb",
-            preferred_port=18080,
-            enable_scheduled_backup=True,
+            preferred_port=None if env_data_dir else 18080,
+            enable_scheduled_backup=not bool(env_data_dir),
         )
         saved_cfg = self.db.load_system_config()
         if saved_cfg is None:
@@ -81,6 +85,13 @@ class IntersectionPipeline:
             min_hits=self._cfg.inference.min_track_frames,
         )
         self.counter = IntersectionCounter(self._cfg)
+        self.updater = AutoUpdateManager(
+            root_dir=self.base_dir,
+            load_prefs_fn=lambda: self.db.load_json_setting("update_preferences"),
+            save_prefs_fn=lambda d: self.db.save_json_setting("update_preferences", d),
+            on_log_fn=self.db.log_event,
+            request_restart_fn=self.schedule_graceful_restart,
+        )
 
         self._running = False
         self._paused = False
@@ -115,15 +126,23 @@ class IntersectionPipeline:
             return
         self._running = True
         self._started_at = time.time()
-        self.db.log_event("INFO", f"분석 파이프라인 가동 시작 (세션: {self._cfg.session_name})")
+        vinfo = get_version_info()
+        self.db.log_event(
+            "INFO",
+            f"분석 파이프라인 가동 시작 ({vinfo['display_version']}, 세션: {self._cfg.session_name})",
+        )
         self.capture.start()
+        self.updater.start()
         self._worker_thread = threading.Thread(
             target=self._process_loop, name="InferenceTrackerThread", daemon=True
         )
         self._worker_thread.start()
 
     def stop(self) -> None:
+        if not self._running:
+            return
         self._running = False
+        self.updater.stop()
         self.capture.stop()
         with self._jpeg_cond:
             self._jpeg_cond.notify_all()
@@ -131,6 +150,18 @@ class IntersectionPipeline:
             self._worker_thread.join(timeout=3.0)
         self.db.log_event("INFO", "분석 파이프라인 정상 종료")
         self.db.close()
+
+    def schedule_graceful_restart(self) -> None:
+        """HTTP 응답 반환 직후 BangDB WAL을 안전하게 플러시하고 런처 재기동 코드(42)로 종료한다."""
+
+        def _restart_worker() -> None:
+            time.sleep(0.8)
+            try:
+                self.stop()
+            finally:
+                os._exit(RESTART_EXIT_CODE)
+
+        threading.Thread(target=_restart_worker, name="UpdateRestartThread", daemon=True).start()
 
     def set_paused(self, paused: bool) -> None:
         self._paused = paused
@@ -234,7 +265,12 @@ class IntersectionPipeline:
             tracks_snapshot = list(self._live_tracks_overlay)
             eff_roi = list(self._effective_roi)
 
+        ust = self.updater.get_status()
         return {
+            "app_version": ust["current_version"],
+            "display_version": ust["version_info"]["display_version"],
+            "update_available": ust["update_available"],
+            "latest_version": ust["latest_version"],
             "uptime_sec": int(time.time() - self._started_at),
             "paused": self._paused,
             "camera_connected": self.capture.connected,
