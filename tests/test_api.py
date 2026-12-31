@@ -56,13 +56,16 @@ def test_api_end_to_end_flow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
 
         time.sleep(1.2)
 
-        # 4) 실시간 통계 및 시스템 헬스 조회
+        # 4) 실시간 통계 및 경사 원근 호모그래피 헬스 조회
         r_stats = client.get("/api/stats")
         assert r_stats.status_code == 200
         payload = r_stats.json()
         assert "summary" in payload and "health" in payload
         assert payload["health"]["camera_connected"] is True
         assert payload["health"]["app_version"] == expected_ver
+        assert payload["health"]["perspective_enabled"] is True
+        assert 15.0 <= payload["health"]["camera_pitch_deg"] <= 72.0
+        assert len(payload["health"]["perspective_quad"]) == 4
 
         # 5) 정지 스냅샷 JPEG 확인
         r_snap = client.get("/api/snapshot.jpg")
@@ -70,12 +73,15 @@ def test_api_end_to_end_flow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         assert r_snap.headers["content-type"] == "image/jpeg"
         assert len(r_snap.content) > 2000
 
-        # 6) 삼거리(3지) 프리셋 전환 후 사거리(4지) 복귀 검증
-        r_3w = client.post("/api/preset/3way")
+        # 6) 비스듬한 대각선 각도(부각 28°, 방위각 -22°) 삼거리(3지) 프리셋 전환 후 사거리(4지) 복귀 검증
+        r_3w = client.post("/api/preset/3way", json={"camera_pitch_deg": 28.0, "camera_yaw_deg": -22.0})
         assert r_3w.status_code == 200
-        assert len(r_3w.json()["config"]["gates"]) == 3
+        cfg_3w = r_3w.json()["config"]
+        assert len(cfg_3w["gates"]) == 3
+        assert cfg_3w["perspective"]["camera_pitch_deg"] == 28.0
+        assert cfg_3w["perspective"]["camera_yaw_deg"] == -22.0
 
-        r_4w = client.post("/api/preset/4way")
+        r_4w = client.post("/api/preset/4way", json={"camera_pitch_deg": 32.0, "camera_yaw_deg": -8.0})
         assert r_4w.status_code == 200
         assert len(r_4w.json()["config"]["gates"]) == 4
 

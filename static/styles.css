@@ -882,6 +882,56 @@ body {
   flex-wrap: wrap;
 }
 
+/* ── 경사 조망(Oblique View) 원근 설정 박스 ── */
+.persp-subbox {
+  padding: 10px 11px;
+  background: rgba(14, 24, 34, 0.78);
+  border: 1px solid rgba(45, 212, 191, 0.28);
+  border-radius: var(--radius-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.persp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.persp-badge {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 4px;
+  color: #2dd4bf;
+  background: rgba(45, 212, 191, 0.14);
+}
+
+.angle-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.angle-chip {
+  padding: 4px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.angle-chip:hover {
+  color: #2dd4bf;
+  border-color: #2dd4bf;
+}
+
 /* ── 반응형 ── */
 @media (max-width: 1180px) {
   .workspace {

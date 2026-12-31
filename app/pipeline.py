@@ -78,15 +78,17 @@ class IntersectionPipeline:
 
         self.capture = ResilientVideoCapture(self._cfg.camera)
         self.detector = VehicleONNXDetector(self.models_dir)
+        self.counter = IntersectionCounter(self._cfg)
         self.tracker = ByteTracker(
             high_thresh=self._cfg.inference.conf_threshold,
             low_thresh=self._cfg.inference.low_conf_threshold,
             max_lost_frames=self._cfg.inference.max_lost_frames,
             min_hits=self._cfg.inference.min_track_frames,
+            ground_anchor_y=self._cfg.perspective.ground_anchor_y,
+            homography=self.counter.homography,
         )
         from .paths import get_resource_root
 
-        self.counter = IntersectionCounter(self._cfg)
         self.updater = AutoUpdateManager(
             root_dir=get_resource_root(),
             load_prefs_fn=lambda: self.db.load_json_setting("update_preferences"),
@@ -174,7 +176,7 @@ class IntersectionPipeline:
             return SystemConfig.from_dict(self._cfg.to_dict())
 
     def apply_config(self, new_cfg: SystemConfig) -> SystemConfig:
-        """운용 중 무중단으로 게이트·ROI·카메라·추론 설정을 핫리로드하고 영구 저장한다."""
+        """운용 중 무중단으로 게이트·원근 호모그래피·ROI·카메라·추론 설정을 핫리로드하고 영구 저장한다."""
         with self._cfg_lock:
             prev_source = (
                 self._cfg.camera.source_type,
@@ -182,29 +184,41 @@ class IntersectionPipeline:
                 self._cfg.camera.file_path,
                 self._cfg.camera.rtsp_url,
                 self._cfg.camera.simulator_layout,
+                round(self._cfg.camera.simulator_pitch_deg, 1),
+                round(self._cfg.camera.simulator_yaw_deg, 1),
             )
+            if new_cfg.camera.source_type == "simulator":
+                new_cfg.camera.simulator_pitch_deg = new_cfg.perspective.camera_pitch_deg
+                new_cfg.camera.simulator_yaw_deg = new_cfg.perspective.camera_yaw_deg
             new_source = (
                 new_cfg.camera.source_type,
                 new_cfg.camera.usb_index,
                 new_cfg.camera.file_path,
                 new_cfg.camera.rtsp_url,
                 new_cfg.camera.simulator_layout,
+                round(new_cfg.camera.simulator_pitch_deg, 1),
+                round(new_cfg.camera.simulator_yaw_deg, 1),
             )
             self._cfg = new_cfg
+            self.counter.update_config(new_cfg)
             self.tracker.configure(
                 high_thresh=new_cfg.inference.conf_threshold,
                 low_thresh=new_cfg.inference.low_conf_threshold,
                 max_lost_frames=new_cfg.inference.max_lost_frames,
                 min_hits=new_cfg.inference.min_track_frames,
+                ground_anchor_y=new_cfg.perspective.ground_anchor_y,
+                homography=self.counter.homography,
             )
-            self.counter.update_config(new_cfg)
             if prev_source != new_source:
                 self.tracker.reset()
                 self.counter.reset_states()
 
         self.capture.update_config(new_cfg.camera)
         self.db.save_system_config(new_cfg)
-        self.db.log_event("INFO", f"설정 업데이트 적용 (모드: {new_cfg.intersection_mode}, 세션: {new_cfg.session_name})")
+        self.db.log_event(
+            "INFO",
+            f"설정 업데이트 적용 (모드: {new_cfg.intersection_mode}, 부각: {new_cfg.perspective.camera_pitch_deg:.0f}°, 방위각: {new_cfg.perspective.camera_yaw_deg:.0f}°)",
+        )
         return new_cfg
 
     def reset_current_session(self) -> int:
@@ -247,7 +261,7 @@ class IntersectionPipeline:
         return enc.tobytes() if ok else None
 
     def get_health_and_state(self) -> dict[str, Any]:
-        """시스템 자원(CPU/RAM/디스크/가동시간/FPS) 및 실시간 오버레이 상태를 반환한다."""
+        """시스템 자원(CPU/RAM/디스크/가동시간/FPS) 및 실시간 원근·트랙 오버레이 상태를 반환한다."""
         now = time.monotonic()
         if now - self._last_health_ts >= 1.5 or not self._cached_health:
             mem_mb = round(self._proc.memory_info().rss / (1024 * 1024), 1)
@@ -266,6 +280,9 @@ class IntersectionPipeline:
         with self._overlay_lock:
             tracks_snapshot = list(self._live_tracks_overlay)
             eff_roi = list(self._effective_roi)
+
+        with self._cfg_lock:
+            p_cfg = self._cfg.perspective
 
         ust = self.updater.get_status()
         return {
@@ -288,6 +305,12 @@ class IntersectionPipeline:
             "headless_power_save": self.viewer_count == 0,
             "effective_roi": eff_roi,
             "centroid": list(self.counter.centroid),
+            "perspective_enabled": p_cfg.enabled,
+            "camera_pitch_deg": p_cfg.camera_pitch_deg,
+            "camera_yaw_deg": p_cfg.camera_yaw_deg,
+            "ground_anchor_y": p_cfg.ground_anchor_y,
+            "perspective_quad": list(self.counter.effective_quad),
+            "perspective_grid": list(self.counter.ground_grid_lines),
             "route_movements": dict(self.counter.route_movements),
             "live_tracks": tracks_snapshot,
             **self._cached_health,
@@ -317,10 +340,11 @@ class IntersectionPipeline:
                 cfg = self._cfg
 
             eff_roi = compute_effective_roi(cfg.roi, cfg.gates)
+            anchor_y = cfg.perspective.ground_anchor_y
 
             if self._paused:
                 if self.viewer_count > 0:
-                    self._encode_and_publish_jpeg(cap_item.frame, [], eff_roi)
+                    self._encode_and_publish_jpeg(cap_item.frame, [], eff_roi, anchor_y)
                 time.sleep(0.03)
                 continue
 
@@ -331,12 +355,12 @@ class IntersectionPipeline:
             )
 
             if cap_item.sim_detections is not None:
-                # 시뮬레이터 모드: ROI 필터링 적용 후 실제 ByteTrack + Counter 엔진 동일 실행
                 rx1, ry1, rx2, ry2 = eff_roi[0] * fw, eff_roi[1] * fh, eff_roi[2] * fw, eff_roi[3] * fh
                 dets = [
                     d
                     for d in cap_item.sim_detections
-                    if rx1 <= 0.5 * (d[0] + d[2]) <= rx2 and ry1 <= 0.5 * (d[1] + d[3]) <= ry2
+                    if rx1 <= 0.5 * (d[0] + d[2]) <= rx2
+                    and ry1 <= ((1.0 - anchor_y) * d[1] + anchor_y * d[3]) <= ry2
                 ]
                 cached_dets = dets
             elif run_detector_this_frame:
@@ -347,6 +371,8 @@ class IntersectionPipeline:
                         roi_norm=eff_roi,
                         min_conf=cfg.inference.low_conf_threshold,
                         iou_threshold=cfg.inference.iou_threshold,
+                        far_zone_boost=cfg.perspective.far_zone_boost,
+                        homography=self.counter.homography,
                     )
                     cached_dets = dets
                 except Exception as exc:
@@ -383,33 +409,33 @@ class IntersectionPipeline:
                 infer_count = 0
                 fps_t0 = now_mono
 
-            # 브라우저 Canvas 오버레이용 경량 정규화 트랙 정보 업데이트
             inv_w = 1.0 / max(1.0, float(fw))
             inv_h = 1.0 / max(1.0, float(fh))
-            overlay_items = [
-                {
-                    "id": tr.track_id,
-                    "vtype": tr.vehicle_type,
-                    "conf": tr.avg_confidence,
-                    "box": [
-                        round(tr.bbox[0] * inv_w, 4),
-                        round(tr.bbox[1] * inv_h, 4),
-                        round(tr.bbox[2] * inv_w, 4),
-                        round(tr.bbox[3] * inv_h, 4),
-                    ],
-                    "trail": [[round(px, 4), round(py, 4)] for _, px, py in list(tr.trail)[-14:]],
-                }
-                for tr in confirmed_tracks
-            ]
+            overlay_items = []
+            for tr in confirmed_tracks:
+                gx, gy = tr.ground_point_norm(fw, fh, anchor_y)
+                overlay_items.append(
+                    {
+                        "id": tr.track_id,
+                        "vtype": tr.vehicle_type,
+                        "conf": tr.avg_confidence,
+                        "box": [
+                            round(tr.bbox[0] * inv_w, 4),
+                            round(tr.bbox[1] * inv_h, 4),
+                            round(tr.bbox[2] * inv_w, 4),
+                            round(tr.bbox[3] * inv_h, 4),
+                        ],
+                        "ground_point": [round(gx, 4), round(gy, 4)],
+                        "trail": [[round(px, 4), round(py, 4)] for _, px, py in list(tr.trail)[-16:]],
+                    }
+                )
             with self._overlay_lock:
                 self._live_tracks_overlay = overlay_items
                 self._effective_roi = eff_roi
 
-            # 시청 중인 브라우저가 있을 때만 MJPEG 영상 인코딩 수행 (무브라우저 절전 모드!)
             if self.viewer_count > 0:
-                self._encode_and_publish_jpeg(cap_item.frame, confirmed_tracks, eff_roi)
+                self._encode_and_publish_jpeg(cap_item.frame, confirmed_tracks, eff_roi, anchor_y)
 
-            # 5분 주기 명시적 GC (수 일 연속 구동 시 메모리 단편화 억제)
             if now_mono - last_gc_ts >= 300.0:
                 gc.collect()
                 last_gc_ts = now_mono
@@ -419,17 +445,16 @@ class IntersectionPipeline:
         frame_bgr: np.ndarray,
         tracks: list[TrackedVehicle],
         eff_roi: tuple[float, float, float, float],
+        anchor_y: float = 0.86,
     ) -> None:
         vis = frame_bgr.copy()
         fh, fw = vis.shape[:2]
 
-        # ROI 영역 은은한 가이드 보더
         if eff_roi != (0.0, 0.0, 1.0, 1.0):
             rx1, ry1 = int(eff_roi[0] * fw), int(eff_roi[1] * fh)
             rx2, ry2 = int(eff_roi[2] * fw), int(eff_roi[3] * fh)
             cv2.rectangle(vis, (rx1, ry1), (rx2, ry2), (110, 130, 145), 1, cv2.LINE_AA)
 
-        # 트랙 궤적 및 바운딩 박스 렌더링 (한글 라벨·게이트 핸들은 브라우저 고해상도 Canvas에서 렌더링)
         for tr in tracks:
             color = VEHICLE_COLORS_BGR.get(tr.vehicle_type, (240, 200, 60))
             x1, y1, x2, y2 = (
@@ -445,7 +470,13 @@ class IntersectionPipeline:
                 )
                 cv2.polylines(vis, [pts], False, color, 2, cv2.LINE_AA)
 
+            # 3D 경사 뷰 바운딩 박스 + 하단 타이어 접지 기준점(Ground Contact Point) 표시
             cv2.rectangle(vis, (x1, y1), (x2, y2), color, 2, cv2.LINE_AA)
+            gx_norm, gy_norm = tr.ground_point_norm(fw, fh, anchor_y)
+            gpx, gpy = int(round(gx_norm * fw)), int(round(gy_norm * fh))
+            cv2.circle(vis, (gpx, gpy), 4, (15, 20, 25), -1, cv2.LINE_AA)
+            cv2.circle(vis, (gpx, gpy), 3, color, -1, cv2.LINE_AA)
+
             tag = f"#{tr.track_id} {CLASS_TAG_EN.get(tr.vehicle_type, 'VEH')}"
             (tw, th), _ = cv2.getTextSize(tag, cv2.FONT_HERSHEY_SIMPLEX, 0.44, 1)
             ly = max(th + 4, y1 - 3)

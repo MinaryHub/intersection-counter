@@ -7,30 +7,100 @@
   const KO_VEH = { car: "승용차/SUV", bus: "버스", truck: "화물트럭", motorcycle: "이륜차" };
   const KO_MOV = { straight: "직진", left: "좌회전", right: "우회전", uturn: "유턴" };
 
-  function presetGates(layout) {
-    if (layout === "3way") {
-      return [
-        { id: "W", name: "서측 도로", p1: [0.24, 0.34], p2: [0.24, 0.62], color: "#38bdf8" },
-        { id: "E", name: "동측 도로", p1: [0.76, 0.34], p2: [0.76, 0.62], color: "#fbbf24" },
-        { id: "S", name: "남측 도로", p1: [0.38, 0.76], p2: [0.62, 0.76], color: "#34d399" },
-      ];
+  // ── 3D 핀홀 경사 카메라(위에서 비스듬히 내려다보는 뷰) 투영 모델 ──
+  const STOP_R = 15.2;
+  const ROAD_W = 8.6;
+
+  function makeObliqueCam(pitchDeg = 32, yawDeg = -8, aspect = 16 / 9) {
+    const pitch = (Math.max(16, Math.min(68, pitchDeg)) * Math.PI) / 180;
+    const yaw = (Math.max(-50, Math.min(50, yawDeg)) * Math.PI) / 180;
+    const dist = 48.0;
+    const target = [0, -1.2, 0];
+    const camPos = [
+      target[0] + dist * Math.sin(yaw) * Math.cos(pitch),
+      target[1] - dist * Math.cos(yaw) * Math.cos(pitch),
+      target[2] + dist * Math.sin(pitch),
+    ];
+    let fwd = [target[0] - camPos[0], target[1] - camPos[1], target[2] - camPos[2]];
+    const fn = Math.hypot(...fwd) || 1;
+    fwd = fwd.map((v) => v / fn);
+    // right = cross(fwd, [0, 0, 1]) = [fwd[1], -fwd[0], 0]
+    let right = [fwd[1], -fwd[0], 0];
+    const rn = Math.hypot(...right) || 1;
+    right = right.map((v) => v / rn);
+    // up = cross(right, fwd)
+    const up = [
+      right[1] * fwd[2] - right[2] * fwd[1],
+      right[2] * fwd[0] - right[0] * fwd[2],
+      right[0] * fwd[1] - right[1] * fwd[0],
+    ];
+    const fy = 0.5 / Math.tan((39.0 * Math.PI) / 360);
+    const fx = fy / aspect;
+
+    function project(xm, ym, zm = 0) {
+      const vx = xm - camPos[0], vy = ym - camPos[1], vz = zm - camPos[2];
+      const cz = Math.max(0.6, vx * fwd[0] + vy * fwd[1] + vz * fwd[2]);
+      const cx = vx * right[0] + vy * right[1] + vz * right[2];
+      const cy = vx * up[0] + vy * up[1] + vz * up[2];
+      return [0.5 + (cx / cz) * fx, 0.5 - (cy / cz) * fy, cz];
     }
+    return { project, camPos, fwd };
+  }
+
+  function clampPt(p) {
     return [
-      { id: "N", name: "북측 도로", p1: [0.38, 0.22], p2: [0.62, 0.22], color: "#38bdf8" },
-      { id: "E", name: "동측 도로", p1: [0.76, 0.34], p2: [0.76, 0.66], color: "#fbbf24" },
-      { id: "S", name: "남측 도로", p1: [0.38, 0.78], p2: [0.62, 0.78], color: "#34d399" },
-      { id: "W", name: "서측 도로", p1: [0.24, 0.34], p2: [0.24, 0.66], color: "#fb7185" },
+      Number(Math.max(0.03, Math.min(0.97, p[0])).toFixed(4)),
+      Number(Math.max(0.03, Math.min(0.97, p[1])).toFixed(4)),
     ];
   }
 
+  function presetGates(layout, pitchDeg = 32, yawDeg = -8) {
+    const cam = makeObliqueCam(pitchDeg, yawDeg);
+    const w1 = clampPt(cam.project(-STOP_R, ROAD_W, 0));
+    const w2 = clampPt(cam.project(-STOP_R, -ROAD_W, 0));
+    const e1 = clampPt(cam.project(STOP_R, ROAD_W, 0));
+    const e2 = clampPt(cam.project(STOP_R, -ROAD_W, 0));
+    const s1 = clampPt(cam.project(-ROAD_W, -STOP_R, 0));
+    const s2 = clampPt(cam.project(ROAD_W, -STOP_R, 0));
+    if (layout === "3way") {
+      return [
+        { id: "W", name: "서측 도로", p1: w1, p2: w2, color: "#38bdf8" },
+        { id: "E", name: "동측 도로", p1: e1, p2: e2, color: "#fbbf24" },
+        { id: "S", name: "남측 도로", p1: s1, p2: s2, color: "#34d399" },
+      ];
+    }
+    const n1 = clampPt(cam.project(-ROAD_W, STOP_R, 0));
+    const n2 = clampPt(cam.project(ROAD_W, STOP_R, 0));
+    return [
+      { id: "N", name: "북측 도로", p1: n1, p2: n2, color: "#38bdf8" },
+      { id: "E", name: "동측 도로", p1: e1, p2: e2, color: "#fbbf24" },
+      { id: "S", name: "남측 도로", p1: s1, p2: s2, color: "#34d399" },
+      { id: "W", name: "서측 도로", p1: w1, p2: w2, color: "#fb7185" },
+    ];
+  }
+
+  function isLegacyTopViewGates(gates) {
+    if (!Array.isArray(gates)) return false;
+    if (gates.length === 4) {
+      return Math.abs(gates[0].p1[1] - 0.22) < 0.01 && Math.abs(gates[0].p2[1] - 0.22) < 0.01;
+    }
+    if (gates.length === 3) {
+      return Math.abs(gates[0].p1[0] - 0.24) < 0.01 && Math.abs(gates[0].p2[0] - 0.24) < 0.01;
+    }
+    return false;
+  }
+
   const state = {
-    appVersion: "1.2.0",
+    appVersion: "1.3.0",
     bangVersion: "0.8.104",
     mode: "simulator", // simulator | camera | remote
     layout: "4way",
+    pitchDeg: 32,
+    yawDeg: -8,
+    groundAnchorY: 0.86,
     sessionName: "모바일 조사 #1",
     remoteUrl: "",
-    gates: presetGates("4way"),
+    gates: presetGates("4way", 32, -8),
     editMode: false,
     dragTarget: null,
     nextTrackId: 1,
@@ -70,13 +140,13 @@
   // ── 네이티브 BangDB 초기화 및 복원 ──
   function initFromBangDB() {
     if (!bridge) {
-      $("lbl-engine-info").textContent = "온디바이스 시계열 모드";
+      $("lbl-engine-info").textContent = "온디바이스 경사 원근 시계열 모드";
       return;
     }
     try {
       const info = JSON.parse(bridge.getEngineInfo());
       if (info.ok) {
-        state.appVersion = info.appVersion || "1.2.0";
+        state.appVersion = info.appVersion || "1.3.0";
         state.bangVersion = info.bangdbVersion || "0.8.104";
         $("lbl-app-ver").textContent = `v${state.appVersion}`;
         $("lbl-engine-info").textContent = `BangDB v${state.bangVersion} 시계열 내장 (${info.dbSizeMb}MB)`;
@@ -86,7 +156,13 @@
         const cfg = JSON.parse(savedCfg);
         if (cfg.sessionName) state.sessionName = cfg.sessionName;
         if (cfg.layout) state.layout = cfg.layout;
-        if (Array.isArray(cfg.gates) && cfg.gates.length >= 2) state.gates = cfg.gates;
+        if (typeof cfg.pitchDeg === "number") state.pitchDeg = cfg.pitchDeg;
+        if (typeof cfg.yawDeg === "number") state.yawDeg = cfg.yawDeg;
+        if (Array.isArray(cfg.gates) && cfg.gates.length >= 2 && !isLegacyTopViewGates(cfg.gates)) {
+          state.gates = cfg.gates;
+        } else {
+          state.gates = presetGates(state.layout, state.pitchDeg, state.yawDeg);
+        }
         if (cfg.remoteUrl) state.remoteUrl = cfg.remoteUrl;
       }
     } catch (_) {}
@@ -94,6 +170,15 @@
     $("inp-session").value = state.sessionName;
     $("lbl-session-name").textContent = state.sessionName;
     $("inp-remote-url").value = state.remoteUrl;
+    if ($("inp-m-pitch")) {
+      $("inp-m-pitch").value = String(state.pitchDeg);
+      $("lbl-m-pitch").textContent = `${state.pitchDeg}°`;
+    }
+    if ($("inp-m-yaw")) {
+      $("inp-m-yaw").value = String(state.yawDeg);
+      $("lbl-m-yaw").textContent = `${state.yawDeg > 0 ? "+" : ""}${state.yawDeg}°`;
+    }
+    $("lbl-stage-status").textContent = `LIVE · ${state.layout === "3way" ? "삼거리" : "사거리"} 경사뷰(${state.pitchDeg}°)`;
     refreshSummaryFromBangDB();
   }
 
@@ -104,6 +189,8 @@
       JSON.stringify({
         sessionName: state.sessionName,
         layout: state.layout,
+        pitchDeg: state.pitchDeg,
+        yawDeg: state.yawDeg,
         gates: state.gates,
         remoteUrl: state.remoteUrl,
       })
@@ -169,7 +256,7 @@
     } catch (_) {}
   }
 
-  // ── 위상 불변 삼거리·사거리 회전 분류 및 게이트 선분 교차 ──
+  // ── 경사 원근 보정 삼거리·사거리 회전 분류 및 하단 타이어 접지점 게이트 교차 ──
   function getCentroid() {
     let sx = 0, sy = 0;
     for (const g of state.gates) {
@@ -180,16 +267,33 @@
   }
   function cySafe(v) { return Number.isFinite(v) ? v : 0.5; }
 
+  function imgToGroundApprox(nx, ny) {
+    // 핀홀 경사 카메라(부각 pitchDeg, 방위각 yawDeg) 역투영으로 지면 평면 각도 복원
+    const pitch = (state.pitchDeg * Math.PI) / 180;
+    const yaw = (state.yawDeg * Math.PI) / 180;
+    const [cx, cy] = getCentroid();
+    const dx = nx - cx;
+    const dy = (ny - cy) / Math.max(0.28, Math.sin(pitch));
+    const c = Math.cos(-yaw), s = Math.sin(-yaw);
+    return [dx * c - dy * s, dx * s + dy * c];
+  }
+
   function classifyTurn(entryId, exitId) {
     if (entryId === exitId) return "uturn";
-    const [cx, cy] = getCentroid();
     const mids = {};
+    let gcx = 0, gcy = 0;
     for (const g of state.gates) {
-      mids[g.id] = [0.5 * (g.p1[0] + g.p2[0]), 0.5 * (g.p1[1] + g.p2[1])];
+      const gp = imgToGroundApprox(0.5 * (g.p1[0] + g.p2[0]), 0.5 * (g.p1[1] + g.p2[1]));
+      mids[g.id] = gp;
+      gcx += gp[0];
+      gcy += gp[1];
     }
+    gcx /= state.gates.length;
+    gcy /= state.gates.length;
+
     const ordered = [...state.gates].sort((a, b) => {
-      const aa = (Math.atan2(mids[a.id][1] - cy, mids[a.id][0] - cx) + 2 * Math.PI) % (2 * Math.PI);
-      const bb = (Math.atan2(mids[b.id][1] - cy, mids[b.id][0] - cx) + 2 * Math.PI) % (2 * Math.PI);
+      const aa = (Math.atan2(mids[a.id][1] - gcy, mids[a.id][0] - gcx) + 2 * Math.PI) % (2 * Math.PI);
+      const bb = (Math.atan2(mids[b.id][1] - gcy, mids[b.id][0] - gcx) + 2 * Math.PI) % (2 * Math.PI);
       return aa - bb;
     });
     const idx = {};
@@ -204,8 +308,8 @@
       for (let i = 0; i < 3; i++) {
         for (let j = i + 1; j < 3; j++) {
           const gi = ordered[i].id, gj = ordered[j].id;
-          const vi = [mids[gi][0] - cx, mids[gi][1] - cy];
-          const vj = [mids[gj][0] - cx, mids[gj][1] - cy];
+          const vi = [mids[gi][0] - gcx, mids[gi][1] - gcy];
+          const vj = [mids[gj][0] - gcx, mids[gj][1] - gcy];
           const cosA = (vi[0] * vj[0] + vi[1] * vj[1]) / (Math.hypot(...vi) * Math.hypot(...vj) + 1e-6);
           const ang = Math.acos(Math.max(-1, Math.min(1, cosA))) * (180 / Math.PI);
           if (ang > bestAng) { bestAng = ang; pair = [gi, gj]; }
@@ -229,14 +333,15 @@
 
   function checkTrackGateCrossing(tr, prevPt, currPt) {
     if (tr.counted) return;
-    const [cx, cy] = getCentroid();
-    const dx = currPt[0] - prevPt[0], dy = currPt[1] - prevPt[1];
-    if (Math.hypot(dx, dy) < 1e-4) return;
+    if (Math.hypot(currPt[0] - prevPt[0], currPt[1] - prevPt[1]) < 1e-4) return;
+    const prevG = imgToGroundApprox(prevPt[0], prevPt[1]);
+    const currG = imgToGroundApprox(currPt[0], currPt[1]);
+    const gdx = currG[0] - prevG[0], gdy = currG[1] - prevG[1];
 
     for (const g of state.gates) {
       if (!segIntersect(prevPt, currPt, g.p1, g.p2)) continue;
-      const mx = 0.5 * (g.p1[0] + g.p2[0]), my = 0.5 * (g.p1[1] + g.p2[1]);
-      const dotIn = dx * (cx - mx) + dy * (cy - my);
+      const gm = imgToGroundApprox(0.5 * (g.p1[0] + g.p2[0]), 0.5 * (g.p1[1] + g.p2[1]));
+      const dotIn = gdx * (0 - gm[0]) + gdy * (0 - gm[1]);
       if (dotIn > 0 && !tr.entryGate) {
         tr.entryGate = g;
         tr.entryTs = Date.now();
@@ -273,7 +378,6 @@
       bridge.recordPassage(JSON.stringify(payload));
     }
 
-    // 즉시 인메모리 반영
     const c = state.counts;
     c.total += 1;
     c.byClass[tr.vtype] = (c.byClass[tr.vtype] || 0) + 1;
@@ -343,41 +447,57 @@
       : '<div class="empty">최근 통과 기록 대기 중...</div>';
   }
 
-  // ── 온디바이스 시뮬레이터 및 후면 카메라 Smart ROI 검출 루프 ──
+  // ── 온디바이스 3D 경사 조망 시뮬레이터 및 후면 카메라 접지점·원근 검출 루프 ──
+  const SIM_SPECS = {
+    car: { len: 4.6, wid: 1.88, hgt: 1.55 },
+    bus: { len: 10.8, wid: 2.5, hgt: 3.2 },
+    truck: { len: 8.2, wid: 2.4, hgt: 2.95 },
+    motorcycle: { len: 2.2, wid: 0.86, hgt: 1.35 },
+  };
+
   function spawnSimVehicle() {
     if (state.simVehicles.length >= 12) return;
     const arms = state.layout === "3way" ? ["W", "E", "S"] : ["N", "E", "S", "W"];
     const origin = arms[Math.floor(Math.random() * arms.length)];
     const others = arms.filter((a) => a !== origin);
     const dest = Math.random() < 0.05 ? origin : others[Math.floor(Math.random() * others.length)];
+    const off = Math.random() < 0.5 ? 2.15 : 6.2;
 
-    const off = 0.036;
-    const starts = { N: [0.5 - off, -0.04], S: [0.5 + off, 1.04], W: [-0.04, 0.5 + off], E: [1.04, 0.5 - off] };
-    const ends = { N: [0.5 + off, -0.04], S: [0.5 - off, 1.04], W: [-0.04, 0.5 - off], E: [1.04, 0.5 + off] };
+    const starts = { N: [-off, 48], S: [off, -36], W: [-44, -off], E: [44, off] };
+    const ends = { N: [off, 48], S: [-off, -36], W: [-44, off], E: [44, -off] };
     const p0 = starts[origin], p3 = ends[dest];
-    const p1 = [0.5 + (p0[0] - 0.5) * 0.25, 0.5 + (p0[1] - 0.5) * 0.25];
-    const p2 = [0.5 + (p3[0] - 0.5) * 0.25, 0.5 + (p3[1] - 0.5) * 0.25];
+    const p1 = [p0[0] * 0.28, p0[1] * 0.28];
+    const p2 = [p3[0] * 0.28, p3[1] * 0.28];
+
+    for (const sv of state.simVehicles) {
+      const [vx, vy] = bezier3D(sv.pts, sv.t);
+      if (Math.hypot(vx - p0[0], vy - p0[1]) < 12) return;
+    }
 
     const r = Math.random();
-    const vtype = r < 0.62 ? "car" : r < 0.78 ? "truck" : r < 0.90 ? "bus" : "motorcycle";
+    const vtype = r < 0.60 ? "car" : r < 0.77 ? "truck" : r < 0.90 ? "bus" : "motorcycle";
+    const cam = makeObliqueCam(state.pitchDeg, state.yawDeg);
+    const initScreen = cam.project(p0[0], p0[1], 0);
     state.simVehicles.push({
       id: state.nextTrackId++,
       vtype,
       pts: [p0, p1, p2, p3],
       t: 0,
-      speed: 0.22 + Math.random() * 0.08,
-      lastPt: p0,
-      trail: [p0],
+      speed: 0.16 + Math.random() * 0.06,
+      lastPt: [initScreen[0], initScreen[1]],
+      trail: [[initScreen[0], initScreen[1]]],
       entryGate: null,
       counted: false,
     });
   }
 
-  function bezierPt(pts, t) {
+  function bezier3D(pts, t) {
     const u = 1 - t;
     const x = u ** 3 * pts[0][0] + 3 * u ** 2 * t * pts[1][0] + 3 * u * t ** 2 * pts[2][0] + t ** 3 * pts[3][0];
     const y = u ** 3 * pts[0][1] + 3 * u ** 2 * t * pts[1][1] + 3 * u * t ** 2 * pts[2][1] + t ** 3 * pts[3][1];
-    return [x, y];
+    const dx = 3 * u ** 2 * (pts[1][0] - pts[0][0]) + 6 * u * t * (pts[2][0] - pts[1][0]) + 3 * t ** 2 * (pts[3][0] - pts[2][0]);
+    const dy = 3 * u ** 2 * (pts[1][1] - pts[0][1]) + 6 * u * t * (pts[2][1] - pts[1][1]) + 3 * t ** 2 * (pts[3][1] - pts[2][1]);
+    return [x, y, Math.atan2(dy, dx)];
   }
 
   function stepCameraDetection() {
@@ -394,7 +514,6 @@
       return [];
     }
 
-    // 격자 셀 기반 고속 전경 이동 차량 클러스터링
     const gx = 20, gy = 12;
     const cw = pw / gx, ch = ph / gy;
     const activeCells = [];
@@ -413,7 +532,6 @@
       }
     }
 
-    // 인접 셀 병합 -> 차량 바운딩 박스 추출
     const visited = new Set();
     const boxes = [];
     for (const [sx, sy] of activeCells) {
@@ -436,11 +554,19 @@
       }
       const bw = (maxX - minX + 1) / gx;
       const bh = (maxY - minY + 1) / gy;
-      const area = bw * bh;
-      if (area >= 0.004 && area <= 0.22) {
-        const vtype = area > 0.055 ? "bus" : area > 0.028 ? "truck" : area < 0.01 ? "motorcycle" : "car";
+      const rawArea = bw * bh;
+      // 경사 뷰 하단 타이어 접지점(0.86) 및 세로 위치에 따른 원근 깊이 스케일 보정
+      const footX = (minX + maxX + 1) / (2 * gx);
+      const footY = (minY + state.groundAnchorY * (maxY - minY + 1)) / gy;
+      const depthScale = Math.max(0.55, Math.min(1.65, 0.55 + 1.15 * footY));
+      const normArea = rawArea / (depthScale * depthScale);
+
+      if (normArea >= 0.0035 && normArea <= 0.25) {
+        const vtype = normArea > 0.052 ? "bus" : normArea > 0.026 ? "truck" : normArea < 0.0095 ? "motorcycle" : "car";
         boxes.push({
-          cx: (minX + maxX + 1) / (2 * gx),
+          gx: footX,
+          gy: footY,
+          cx: footX,
           cy: (minY + maxY + 1) / (2 * gy),
           w: bw,
           h: bh,
@@ -449,17 +575,17 @@
       }
     }
 
-    // 최근접 거리 기반 온디바이스 트랙 업데이트
     const now = Date.now();
     for (const det of boxes) {
       let best = null, bestDist = 0.14;
       for (const tr of state.camTracks) {
-        const d = Math.hypot(tr.pt[0] - det.cx, tr.pt[1] - det.cy);
+        const d = Math.hypot(tr.pt[0] - det.gx, tr.pt[1] - det.gy);
         if (d < bestDist) { bestDist = d; best = tr; }
       }
       if (best) {
         const prev = best.pt;
-        best.pt = [det.cx, det.cy];
+        best.pt = [det.gx, det.gy];
+        best.boxCenter = [det.cx, det.cy];
         best.w = det.w; best.h = det.h;
         best.updated = now;
         best.trail.push(best.pt);
@@ -469,11 +595,12 @@
         state.camTracks.push({
           id: state.nextTrackId++,
           vtype: det.vtype,
-          pt: [det.cx, det.cy],
+          pt: [det.gx, det.gy],
+          boxCenter: [det.cx, det.cy],
           w: det.w,
           h: det.h,
           updated: now,
-          trail: [[det.cx, det.cy]],
+          trail: [[det.gx, det.gy]],
           entryGate: null,
           counted: false,
         });
@@ -502,57 +629,149 @@
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, w, h);
 
+    const cam = makeObliqueCam(state.pitchDeg, state.yawDeg, w / Math.max(1, h));
+
     if (state.mode === "simulator") {
-      drawSimulatorRoad(w, h);
-      spawnAcc += dt * 1.8;
+      drawSimulatorRoad3D(w, h, cam);
+      spawnAcc += dt * 1.85;
       if (spawnAcc >= 1) { spawnAcc = 0; spawnSimVehicle(); }
 
       const alive = [];
+      const drawItems = [];
       for (const v of state.simVehicles) {
         v.t += v.speed * dt;
         if (v.t > 1.02) continue;
-        const curr = bezierPt(v.pts, Math.min(1, v.t));
+        const [xm, ym, hd] = bezier3D(v.pts, Math.min(1, v.t));
+        const [nx, ny, cz] = cam.project(xm, ym, 0);
+        const curr = [nx, ny];
         checkTrackGateCrossing(v, v.lastPt, curr);
         v.lastPt = curr;
         v.trail.push(curr);
         if (v.trail.length > 20) v.trail.shift();
         alive.push(v);
-
-        drawTrackOverlay(w, h, v.id, v.vtype, curr, 0.036, 0.042, v.trail);
+        drawItems.push({ v, xm, ym, hd, cz });
       }
       state.simVehicles = alive;
+      // 먼 차량부터 렌더링 (Painter's Algorithm)
+      drawItems.sort((a, b) => b.cz - a.cz);
+      for (const it of drawItems) {
+        draw3DSimVehicle(w, h, cam, it.v, it.xm, it.ym, it.hd);
+      }
     } else if (state.mode === "camera") {
       const tracks = stepCameraDetection();
       for (const tr of tracks) {
-        drawTrackOverlay(w, h, tr.id, tr.vtype, tr.pt, tr.w, tr.h, tr.trail);
+        drawTrackOverlay(w, h, tr.id, tr.vtype, tr.boxCenter || tr.pt, tr.pt, tr.w, tr.h, tr.trail);
       }
     }
 
+    drawPerspectiveGrid(w, h, cam);
     drawGatesOverlay(w, h);
     ctx.restore();
     requestAnimationFrame(renderLoop);
   }
 
-  function drawSimulatorRoad(w, h) {
-    ctx.fillStyle = "#232a27";
-    ctx.fillRect(0, 0, w, h);
-    const cx = w / 2, cy = h / 2, rw = w * 0.16, rh = h * 0.25;
-    ctx.fillStyle = "#35393e";
-    ctx.fillRect(0, cy - rh / 2, w, rh);
-    ctx.fillRect(cx - rw / 2, cy, rw, h - cy);
-    if (state.layout === "4way") ctx.fillRect(cx - rw / 2, 0, rw, cy);
-
-    ctx.strokeStyle = "#eab308";
-    ctx.lineWidth = 1.5;
+  function fillPoly3D(w, h, cam, pts3d, fillStyle, strokeStyle = null) {
     ctx.beginPath();
-    ctx.moveTo(0, cy); ctx.lineTo(cx - rw / 2, cy);
-    ctx.moveTo(cx + rw / 2, cy); ctx.lineTo(w, cy);
-    ctx.moveTo(cx, cy + rh / 2); ctx.lineTo(cx, h);
-    if (state.layout === "4way") { ctx.moveTo(cx, 0); ctx.lineTo(cx, cy - rh / 2); }
+    for (let i = 0; i < pts3d.length; i++) {
+      const [nx, ny] = cam.project(pts3d[i][0], pts3d[i][1], pts3d[i][2] || 0);
+      if (i === 0) ctx.moveTo(nx * w, ny * h);
+      else ctx.lineTo(nx * w, ny * h);
+    }
+    ctx.closePath();
+    ctx.fillStyle = fillStyle;
+    ctx.fill();
+    if (strokeStyle) {
+      ctx.strokeStyle = strokeStyle;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+  }
+
+  function line3D(w, h, cam, p1, p2, color, width = 1.5) {
+    const a = cam.project(p1[0], p1[1], p1[2] || 0);
+    const b = cam.project(p2[0], p2[1], p2[2] || 0);
+    ctx.beginPath();
+    ctx.moveTo(a[0] * w, a[1] * h);
+    ctx.lineTo(b[0] * w, b[1] * h);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
     ctx.stroke();
   }
 
-  function drawTrackOverlay(w, h, id, vtype, pt, bw, bh, trail) {
+  function drawSimulatorRoad3D(w, h, cam) {
+    const grad = ctx.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, "#2f3632");
+    grad.addColorStop(1, "#1e2623");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+
+    const sw = ROAD_W + 2.2;
+    fillPoly3D(w, h, cam, [[-85, -sw, 0], [85, -sw, 0], [85, sw, 0], [-85, sw, 0]], "#474d54");
+    fillPoly3D(w, h, cam, [[-sw, -55, 0], [sw, -55, 0], [sw, sw, 0], [-sw, sw, 0]], "#474d54");
+    if (state.layout === "4way") {
+      fillPoly3D(w, h, cam, [[-sw, 0, 0], [sw, 0, 0], [sw, 85, 0], [-sw, 85, 0]], "#474d54");
+    }
+
+    fillPoly3D(w, h, cam, [[-85, -ROAD_W, 0], [85, -ROAD_W, 0], [85, ROAD_W, 0], [-85, ROAD_W, 0]], "#33373d");
+    fillPoly3D(w, h, cam, [[-ROAD_W, -55, 0], [ROAD_W, -55, 0], [ROAD_W, ROAD_W, 0], [-ROAD_W, ROAD_W, 0]], "#33373d");
+    if (state.layout === "4way") {
+      fillPoly3D(w, h, cam, [[-ROAD_W, 0, 0], [ROAD_W, 0, 0], [ROAD_W, 85, 0], [-ROAD_W, 85, 0]], "#33373d");
+    }
+
+    // 중앙선 및 정지선
+    line3D(w, h, cam, [-85, 0, 0.02], [-STOP_R, 0, 0.02], "#eab308", 1.6);
+    line3D(w, h, cam, [STOP_R, 0, 0.02], [85, 0, 0.02], "#eab308", 1.6);
+    line3D(w, h, cam, [0, -55, 0.02], [0, -STOP_R, 0.02], "#eab308", 1.6);
+    if (state.layout === "4way") {
+      line3D(w, h, cam, [0, STOP_R, 0.02], [0, 85, 0.02], "#eab308", 1.6);
+    }
+  }
+
+  function drawPerspectiveGrid(w, h, cam) {
+    ctx.save();
+    ctx.strokeStyle = state.editMode ? "rgba(45, 212, 191, 0.45)" : "rgba(45, 212, 191, 0.18)";
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= 4; i++) {
+      const u = -STOP_R + (2 * STOP_R * i) / 4;
+      line3D(w, h, cam, [u, -STOP_R, 0.03], [u, STOP_R, 0.03], ctx.strokeStyle, 1);
+      line3D(w, h, cam, [-STOP_R, u, 0.03], [STOP_R, u, 0.03], ctx.strokeStyle, 1);
+    }
+    ctx.restore();
+  }
+
+  function draw3DSimVehicle(w, h, cam, v, xm, ym, hd) {
+    const sp = SIM_SPECS[v.vtype] || SIM_SPECS.car;
+    const ch = Math.cos(hd), sh = Math.sin(hd);
+    const fx = ch * sp.len * 0.5, fy = sh * sp.len * 0.5;
+    const rx = sh * sp.wid * 0.5, ry = -ch * sp.wid * 0.5;
+
+    const base = [
+      [xm + fx - rx, ym + fy - ry, 0.1],
+      [xm + fx + rx, ym + fy + ry, 0.1],
+      [xm - fx + rx, ym - fy + ry, 0.1],
+      [xm - fx - rx, ym - fy - ry, 0.1],
+    ];
+    const roof = base.map((p) => [xm + (p[0] - xm) * 0.84, ym + (p[1] - ym) * 0.84, sp.hgt]);
+    const col = COLORS[v.vtype] || "#38bdf8";
+
+    const all2d = [...base, ...roof].map((p) => cam.project(p[0], p[1], p[2]));
+    let minX = 1, minY = 1, maxX = 0, maxY = 0;
+    for (const p of all2d) {
+      minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]);
+      minY = Math.min(minY, p[1]); maxY = Math.max(maxY, p[1]);
+    }
+
+    // 3D 차체 측면 + 상단 지붕 렌더링
+    fillPoly3D(w, h, cam, [base[0], base[1], roof[1], roof[0]], col, "#0f172a");
+    fillPoly3D(w, h, cam, [base[1], base[2], roof[2], roof[1]], col, "#0f172a");
+    fillPoly3D(w, h, cam, [base[3], base[0], roof[0], roof[3]], col, "#0f172a");
+    fillPoly3D(w, h, cam, roof, col, "#0f172a");
+
+    const boxCenter = [0.5 * (minX + maxX), 0.5 * (minY + maxY)];
+    drawTrackOverlay(w, h, v.id, v.vtype, boxCenter, v.lastPt, maxX - minX, maxY - minY, v.trail);
+  }
+
+  function drawTrackOverlay(w, h, id, vtype, boxCenter, groundPt, bw, bh, trail) {
     const col = COLORS[vtype] || "#38bdf8";
     if (trail.length > 1) {
       ctx.beginPath();
@@ -564,11 +783,17 @@
       ctx.lineWidth = 2;
       ctx.stroke();
     }
-    const x = (pt[0] - bw / 2) * w, y = (pt[1] - bh / 2) * h;
+    const x = (boxCenter[0] - bw / 2) * w, y = (boxCenter[1] - bh / 2) * h;
     ctx.strokeStyle = col;
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 1.8;
     ctx.strokeRect(x, y, bw * w, bh * h);
+
+    // 하단 타이어 접지 기준점 표시
+    ctx.beginPath();
+    ctx.arc(groundPt[0] * w, groundPt[1] * h, 3, 0, Math.PI * 2);
     ctx.fillStyle = col;
+    ctx.fill();
+
     ctx.font = "bold 10px sans-serif";
     ctx.fillText(`#${id}`, x, Math.max(10, y - 3));
   }
@@ -733,21 +958,46 @@
 
   $("btn-4way").addEventListener("click", () => {
     state.layout = "4way";
-    state.gates = presetGates("4way");
+    state.gates = presetGates("4way", state.pitchDeg, state.yawDeg);
     state.simVehicles = [];
     persistMobileConfig();
-    $("lbl-stage-status").textContent = "LIVE · 사거리(4지)";
-    toast("사거리(4지) 게이트가 적용되었습니다.");
+    $("lbl-stage-status").textContent = `LIVE · 사거리 경사뷰(${state.pitchDeg}°)`;
+    toast(`사거리(4지) 경사 원근 게이트 적용 (부각 ${state.pitchDeg}°)`);
   });
 
   $("btn-3way").addEventListener("click", () => {
     state.layout = "3way";
-    state.gates = presetGates("3way");
+    state.gates = presetGates("3way", state.pitchDeg, state.yawDeg);
     state.simVehicles = [];
     persistMobileConfig();
-    $("lbl-stage-status").textContent = "LIVE · 삼거리(3지)";
-    toast("삼거리(3지) 게이트가 적용되었습니다.");
+    $("lbl-stage-status").textContent = `LIVE · 삼거리 경사뷰(${state.pitchDeg}°)`;
+    toast(`삼거리(3지) 경사 원근 게이트 적용 (부각 ${state.pitchDeg}°)`);
   });
+
+  if ($("inp-m-pitch")) {
+    $("inp-m-pitch").addEventListener("input", (e) => {
+      state.pitchDeg = Number(e.target.value || 32);
+      state.groundAnchorY = Math.max(0.74, Math.min(0.93, 0.96 - 0.003 * state.pitchDeg));
+      $("lbl-m-pitch").textContent = `${state.pitchDeg}°`;
+    });
+  }
+
+  if ($("inp-m-yaw")) {
+    $("inp-m-yaw").addEventListener("input", (e) => {
+      state.yawDeg = Number(e.target.value || -8);
+      $("lbl-m-yaw").textContent = `${state.yawDeg > 0 ? "+" : ""}${state.yawDeg}°`;
+    });
+  }
+
+  if ($("btn-apply-angle")) {
+    $("btn-apply-angle").addEventListener("click", () => {
+      state.gates = presetGates(state.layout, state.pitchDeg, state.yawDeg);
+      state.simVehicles = [];
+      persistMobileConfig();
+      $("lbl-stage-status").textContent = `LIVE · ${state.layout === "3way" ? "삼거리" : "사거리"} 경사뷰(${state.pitchDeg}°)`;
+      toast(`부각 ${state.pitchDeg}° · 방위각 ${state.yawDeg}° 기준 원근 게이트가 적용되었습니다.`);
+    });
+  }
 
   $("btn-edit-gates").addEventListener("click", () => {
     state.editMode = !state.editMode;

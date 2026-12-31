@@ -98,6 +98,54 @@ class ROIConfig:
 
 
 @dataclass
+class PerspectiveConfig:
+    """위에서 비스듬히 내려다보는 경사 카메라(Oblique View) 원근·접지점 호모그래피 보정 설정."""
+
+    enabled: bool = True
+    camera_pitch_deg: float = 32.0     # 내려다보는 부각 (15°~72°; 90° 수직 탑뷰가 아닌 경사 조망)
+    camera_yaw_deg: float = -8.0       # 대각선 방위각 회전 (-60°~+60°)
+    ground_anchor_y: float = 0.86      # 차량 박스 상단(0)~하단(1) 중 도로 타이어 접지점 비율 (3D 차체 높이 시차 제거)
+    far_zone_boost: bool = True        # 원거리 상단 진입로 소형 차량 고해상도 집중 검출 활성화
+    show_ground_grid: bool = True      # 화면 오버레이에 3D 원근 지면 보정 격자 가이드 표시
+    auto_quad_from_gates: bool = True  # 게이트·카메라 각도에 맞춰 4점 원근 사각형 자동 산출 (수동 드래그 시 False)
+    quad: list[list[float]] = field(default_factory=list)  # [[x,y] x 4]: NW, NE, SE, SW (0..1)
+
+    def __post_init__(self) -> None:
+        self.camera_pitch_deg = max(15.0, min(72.0, float(self.camera_pitch_deg)))
+        self.camera_yaw_deg = max(-60.0, min(60.0, float(self.camera_yaw_deg)))
+        self.ground_anchor_y = max(0.60, min(0.96, float(self.ground_anchor_y)))
+        if not self.quad or len(self.quad) != 4:
+            self.quad = default_perspective_quad(self.camera_pitch_deg, self.camera_yaw_deg)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> PerspectiveConfig:
+        from .perspective import recommended_ground_anchor_y
+
+        pitch = max(15.0, min(72.0, float(data.get("camera_pitch_deg", 32.0))))
+        yaw = max(-60.0, min(60.0, float(data.get("camera_yaw_deg", -8.0))))
+        default_anchor = recommended_ground_anchor_y(pitch)
+        raw_quad = data.get("quad")
+        quad = (
+            [[float(pt[0]), float(pt[1])] for pt in raw_quad]
+            if isinstance(raw_quad, list) and len(raw_quad) == 4
+            else default_perspective_quad(pitch, yaw)
+        )
+        return cls(
+            enabled=bool(data.get("enabled", True)),
+            camera_pitch_deg=pitch,
+            camera_yaw_deg=yaw,
+            ground_anchor_y=float(data.get("ground_anchor_y", default_anchor)),
+            far_zone_boost=bool(data.get("far_zone_boost", True)),
+            show_ground_grid=bool(data.get("show_ground_grid", True)),
+            auto_quad_from_gates=bool(data.get("auto_quad_from_gates", True)),
+            quad=quad,
+        )
+
+
+@dataclass
 class CameraSourceConfig:
     """영상 입력 소스 설정 (USB 카메라/캡처보드, 동영상 파일, 시뮬레이터)."""
 
@@ -111,6 +159,8 @@ class CameraSourceConfig:
     use_mjpg: bool = True  # USB HDMI 캡처보드 고해상도 프레임 확보 필수 옵션
     simulator_layout: Literal["4way", "3way"] = "4way"
     simulator_density: Literal["low", "normal", "high"] = "normal"
+    simulator_pitch_deg: float = 32.0
+    simulator_yaw_deg: float = -8.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -128,6 +178,8 @@ class CameraSourceConfig:
             use_mjpg=bool(data.get("use_mjpg", True)),
             simulator_layout=data.get("simulator_layout", "4way"),
             simulator_density=data.get("simulator_density", "normal"),
+            simulator_pitch_deg=max(15.0, min(72.0, float(data.get("simulator_pitch_deg", 32.0)))),
+            simulator_yaw_deg=max(-60.0, min(60.0, float(data.get("simulator_yaw_deg", -8.0)))),
         )
 
 
@@ -143,7 +195,7 @@ class InferenceConfig:
     allow_entry_inference: bool = True  # 가림으로 진입선 미교차 시 초기 위치·벡터 기반 진입 방향 보정
     min_track_frames: int = 3
     max_lost_frames: int = 35
-    collinear_angle_deg: float = 135.0  # 삼거리 직진 판정 최소 각도
+    collinear_angle_deg: float = 135.0  # 삼거리 직진 판정 최소 각도 (호모그래피 보정 지면 기준)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -183,8 +235,17 @@ class SystemConfig:
     gates: list[GateConfig] = field(default_factory=list)
     movement_overrides: dict[str, MovementKey] = field(default_factory=dict)
     roi: ROIConfig = field(default_factory=ROIConfig)
+    perspective: PerspectiveConfig = field(default_factory=PerspectiveConfig)
     camera: CameraSourceConfig = field(default_factory=CameraSourceConfig)
     inference: InferenceConfig = field(default_factory=InferenceConfig)
+
+    def __post_init__(self) -> None:
+        if not self.gates:
+            self.gates = default_gates_for_mode(
+                self.intersection_mode,
+                pitch_deg=self.perspective.camera_pitch_deg,
+                yaw_deg=self.perspective.camera_yaw_deg,
+            )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -193,26 +254,60 @@ class SystemConfig:
             "gates": [g.to_dict() for g in self.gates],
             "movement_overrides": dict(self.movement_overrides),
             "roi": self.roi.to_dict(),
+            "perspective": self.perspective.to_dict(),
             "camera": self.camera.to_dict(),
             "inference": self.inference.to_dict(),
         }
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> SystemConfig:
-        gates_raw = data.get("gates")
+        from .perspective import derive_quad_from_gates_and_angles, is_legacy_topview_gates
+
         mode: IntersectionMode = data.get("intersection_mode", "4way")
+        has_persp_key = "perspective" in data and isinstance(data.get("perspective"), dict)
+        perspective = PerspectiveConfig.from_dict(data.get("perspective", {}))
+
+        gates_raw = data.get("gates")
         gates = (
             [GateConfig.from_dict(g) for g in gates_raw]
             if gates_raw
-            else default_gates_for_mode(mode)
+            else default_gates_for_mode(
+                mode,
+                pitch_deg=perspective.camera_pitch_deg,
+                yaw_deg=perspective.camera_yaw_deg,
+            )
         )
+        # 기존 수직 탑뷰(90°) 기본 게이트가 저장되어 있던 DB는 비스듬한 경사 원근 게이트로 자동 업그레이드
+        if not has_persp_key and is_legacy_topview_gates(gates):
+            gates = default_gates_for_mode(
+                mode,
+                pitch_deg=perspective.camera_pitch_deg,
+                yaw_deg=perspective.camera_yaw_deg,
+            )
+            perspective.quad = default_perspective_quad(
+                perspective.camera_pitch_deg, perspective.camera_yaw_deg
+            )
+        elif perspective.auto_quad_from_gates:
+            perspective.quad = derive_quad_from_gates_and_angles(
+                gates,
+                pitch_deg=perspective.camera_pitch_deg,
+                yaw_deg=perspective.camera_yaw_deg,
+            )
+
+        cam = CameraSourceConfig.from_dict(data.get("camera", {}))
+        if "simulator_pitch_deg" not in data.get("camera", {}):
+            cam.simulator_pitch_deg = perspective.camera_pitch_deg
+        if "simulator_yaw_deg" not in data.get("camera", {}):
+            cam.simulator_yaw_deg = perspective.camera_yaw_deg
+
         return cls(
             session_name=str(data.get("session_name", "교차로 교통량 조사 #1")),
             intersection_mode=mode,
             gates=gates,
             movement_overrides=dict(data.get("movement_overrides", {})),
             roi=ROIConfig.from_dict(data.get("roi", {})),
-            camera=CameraSourceConfig.from_dict(data.get("camera", {})),
+            perspective=perspective,
+            camera=cam,
             inference=InferenceConfig.from_dict(data.get("inference", {})),
         )
 
@@ -244,19 +339,22 @@ class PassageEvent:
         return d
 
 
-def default_gates_for_mode(mode: IntersectionMode) -> list[GateConfig]:
-    """삼거리(3지) 또는 사거리(4지) 표준 진입·진출 게이트 프리셋을 생성한다."""
-    if mode == "3way":
-        # T자형 삼거리 기본 프리셋 (서측·동측 주도로 + 남측 지선)
-        return [
-            GateConfig(id="W", name="서측 도로", p1=[0.24, 0.34], p2=[0.24, 0.62], color="#38bdf8"),
-            GateConfig(id="E", name="동측 도로", p1=[0.76, 0.34], p2=[0.76, 0.62], color="#fbbf24"),
-            GateConfig(id="S", name="남측 도로", p1=[0.38, 0.76], p2=[0.62, 0.76], color="#34d399"),
-        ]
-    # 사거리(4지) 기본 프리셋 (북·동·남·서)
-    return [
-        GateConfig(id="N", name="북측 도로", p1=[0.38, 0.22], p2=[0.62, 0.22], color="#38bdf8"),
-        GateConfig(id="E", name="동측 도로", p1=[0.76, 0.34], p2=[0.76, 0.66], color="#fbbf24"),
-        GateConfig(id="S", name="남측 도로", p1=[0.38, 0.78], p2=[0.62, 0.78], color="#34d399"),
-        GateConfig(id="W", name="서측 도로", p1=[0.24, 0.34], p2=[0.24, 0.66], color="#fb7185"),
-    ]
+def default_perspective_quad(
+    pitch_deg: float = 32.0, yaw_deg: float = -8.0
+) -> list[list[float]]:
+    """위에서 비스듬히 내려다보는 카메라 각도에 대응하는 교차로 4점 원근 사각형 [NW, NE, SE, SW] 반환."""
+    from .perspective import PinholeObliqueCamera
+
+    return PinholeObliqueCamera(pitch_deg=pitch_deg, yaw_deg=yaw_deg).default_quad_norm()
+
+
+def default_gates_for_mode(
+    mode: IntersectionMode,
+    pitch_deg: float = 32.0,
+    yaw_deg: float = -8.0,
+) -> list[GateConfig]:
+    """비스듬히 내려다보는 경사 조망 기준 삼거리(3지)·사거리(4지) 원근 정지선 게이트 프리셋을 생성한다."""
+    from .perspective import PinholeObliqueCamera
+
+    cam = PinholeObliqueCamera(pitch_deg=pitch_deg, yaw_deg=yaw_deg)
+    return [GateConfig.from_dict(g) for g in cam.default_gates_raw(mode)]

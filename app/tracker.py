@@ -93,9 +93,16 @@ class TrackedVehicle:
     # 고정 상한 궤적 버퍼: (timestamp, norm_x, norm_y)
     trail: deque[tuple[float, float, float]] = field(default_factory=lambda: deque(maxlen=48))
 
-    def add_vote(self, vtype: VehicleClassKey, conf: float, area_px: float) -> None:
-        # 카메라에 가까워 박스가 선명할수록 가중치를 소폭 높여 차종 판별 안정성 강화
-        area_weight = min(1.6, max(0.7, math.sqrt(max(16.0, area_px)) / 32.0))
+    def add_vote(
+        self,
+        vtype: VehicleClassKey,
+        conf: float,
+        area_px: float,
+        depth_scale: float = 1.0,
+    ) -> None:
+        # 원근 깊이 스케일로 정규화한 차체 면적 가중치 적용 (원거리 상단 차량과 근거리 하단 차량 공정 투표)
+        norm_area = area_px / max(0.25, depth_scale * depth_scale)
+        area_weight = min(1.6, max(0.7, math.sqrt(max(16.0, norm_area)) / 32.0))
         self.class_votes[vtype] = self.class_votes.get(vtype, 0.0) + conf * area_weight
         self.latest_conf = conf
 
@@ -118,11 +125,17 @@ class TrackedVehicle:
         purity = dom / total
         return round(min(0.99, max(0.25, 0.5 * self.latest_conf + 0.5 * purity)), 3)
 
-    def ground_point_norm(self, frame_w: int, frame_h: int) -> tuple[float, float]:
-        """차량 하단 접지 중심점(타이어 위치 근사)의 정규화 좌표 (0..1) 반환."""
+    def ground_point_norm(
+        self,
+        frame_w: int,
+        frame_h: int,
+        anchor_y: float = 0.86,
+    ) -> tuple[float, float]:
+        """비스듬히 내려다보는 뷰에서 3D 차체 높이 시차(Parallax)를 배제한 하단 타이어 접지점 정규화 좌표(0..1)."""
         x1, y1, x2, y2 = self.bbox
+        ay = max(0.55, min(0.96, float(anchor_y)))
         gx = 0.5 * (x1 + x2) / max(1.0, float(frame_w))
-        gy = (0.32 * y1 + 0.68 * y2) / max(1.0, float(frame_h))
+        gy = ((1.0 - ay) * y1 + ay * y2) / max(1.0, float(frame_h))
         return (max(0.0, min(1.0, gx)), max(0.0, min(1.0, gy)))
 
 
@@ -131,8 +144,11 @@ def _association_cost_matrix(
     det_boxes: list[tuple[float, float, float, float]],
     frame_scale: float = 1280.0,
     missed_frames: list[int] | None = None,
+    anchor_y: float = 0.86,
+    homography: object | None = None,
+    frame_h: float = 720.0,
 ) -> np.ndarray:
-    """원거리 소형 객체 및 저FPS 환경에 강인한 IoU + 화면비례 중심거리 비용 행렬 계산."""
+    """경사 조망(Oblique View) 접지점 거리 + 원근 깊이 적응형 반경 + IoU 하이브리드 매칭 비용 행렬."""
     n_t = len(track_boxes)
     n_d = len(det_boxes)
     if n_t == 0 or n_d == 0:
@@ -158,35 +174,46 @@ def _association_cost_matrix(
     union = t_area + d_area - inter + 1e-6
     iou = inter / union
 
-    # 중심점 거리 페널티: CPU 저FPS 또는 가림 복구 시 원거리 소형 차량이 박스 대비 멀리 이동해도 추적 유지
-    tcx, tcy = 0.5 * (tx1 + tx2), 0.5 * (ty1 + ty2)
-    dcx, dcy = 0.5 * (dx1 + dx2), 0.5 * (dy1 + dy2)
-    center_dist = np.hypot(tcx - dcx, tcy - dcy)
+    # 지붕 높이 시차에 흔들리지 않는 하단 타이어 접지점(Ground Contact Point) 기준 거리 계산
+    ay = max(0.55, min(0.96, float(anchor_y)))
+    tgx, tgy = 0.5 * (tx1 + tx2), (1.0 - ay) * ty1 + ay * ty2
+    dgx, dgy = 0.5 * (dx1 + dx2), (1.0 - ay) * dy1 + ay * dy2
+    ground_dist = np.hypot(tgx - dgx, tgy - dgy)
 
     t_diag = np.hypot(tx2 - tx1, ty2 - ty1)
     d_diag = np.hypot(dx2 - dx1, dy2 - dy1)
-    base_scale = np.maximum(0.16 * max(320.0, frame_scale), 2.6 * np.maximum(t_diag, d_diag))
+
+    # 원근 깊이 스케일: 화면 상단(원거리)에서는 인접 차선 간섭을 막도록 탐색 반경을 좁히고,
+    # 화면 하단(근거리 고속 픽셀 이동)에서는 반경을 자연스럽게 넓힌다.
+    depth_mult = np.ones((n_t, n_d), dtype=np.float64)
+    depth_fn = getattr(homography, "depth_scale_at", None)
+    if callable(depth_fn) and getattr(homography, "enabled", False):
+        inv_h = 1.0 / max(1.0, float(frame_h))
+        t_scales = np.array([max(0.62, min(1.55, float(depth_fn(float(y) * inv_h)))) for y in tgy[:, 0]])
+        depth_mult = t_scales[:, None]
+
+    base_scale = np.maximum(0.16 * max(320.0, frame_scale) * depth_mult, 2.6 * np.maximum(t_diag, d_diag))
     if missed_frames is not None and len(missed_frames) == n_t:
-        gap_mult = 1.0 + 0.35 * np.minimum(4.0, np.maximum(0.0, np.array(missed_frames, dtype=np.float64)[:, None] - 1.0))
+        gap_mult = 1.0 + 0.35 * np.minimum(
+            4.0, np.maximum(0.0, np.array(missed_frames, dtype=np.float64)[:, None] - 1.0)
+        )
         ref_scale = base_scale * gap_mult
     else:
         ref_scale = base_scale
-    dist_ratio = center_dist / ref_scale
+    dist_ratio = ground_dist / ref_scale
 
     # 크기 비율 차이가 지나치게 큰 객체(예: 오토바이 <-> 대형버스) 오매칭 억제
     size_ratio = np.maximum(t_area / d_area, d_area / t_area)
-    size_penalty = np.where(size_ratio > 6.5, 0.45, 0.0)
+    size_penalty = np.where(size_ratio > 6.8, 0.45, 0.0)
 
-    # 기본 비용 = (1 - IoU) * 0.45 + dist_ratio * 0.55 + size_penalty
     cost = (1.0 - iou) * 0.45 + dist_ratio * 0.55 + size_penalty
-    # 게이팅: 중심거리가 허용 반경을 넘고 IoU도 거의 없으면 매칭 불가 처리
     invalid = (dist_ratio > 1.15) & (iou < 0.05)
     cost[invalid] = 10.0
     return cost
 
 
 class ByteTracker:
-    """장시간 안정 운용을 위한 경량 2단계 ByteTrack 추적기."""
+    """비스듬히 내려다보는 경사 뷰(Oblique View) 최적화 2단계 ByteTrack 추적기."""
 
     def __init__(
         self,
@@ -194,11 +221,15 @@ class ByteTracker:
         low_thresh: float = 0.12,
         max_lost_frames: int = 35,
         min_hits: int = 3,
+        ground_anchor_y: float = 0.86,
+        homography: object | None = None,
     ) -> None:
         self.high_thresh = high_thresh
         self.low_thresh = low_thresh
         self.max_lost_frames = max_lost_frames
         self.min_hits = min_hits
+        self.ground_anchor_y = ground_anchor_y
+        self.homography = homography
 
         self._tracks: dict[int, TrackedVehicle] = {}
         self._next_id: int = 1
@@ -209,11 +240,17 @@ class ByteTracker:
         low_thresh: float,
         max_lost_frames: int,
         min_hits: int,
+        ground_anchor_y: float | None = None,
+        homography: object | None = None,
     ) -> None:
         self.high_thresh = high_thresh
         self.low_thresh = low_thresh
         self.max_lost_frames = max_lost_frames
         self.min_hits = min_hits
+        if ground_anchor_y is not None:
+            self.ground_anchor_y = ground_anchor_y
+        if homography is not None:
+            self.homography = homography
 
     def reset(self) -> None:
         self._tracks.clear()
@@ -221,6 +258,12 @@ class ByteTracker:
     @property
     def all_known_ids(self) -> set[int]:
         return set(self._tracks.keys())
+
+    def _depth_scale_for_box(self, y2: float, frame_h: int) -> float:
+        depth_fn = getattr(self.homography, "depth_scale_at", None)
+        if callable(depth_fn) and getattr(self.homography, "enabled", False):
+            return float(depth_fn(y2 / max(1.0, float(frame_h))))
+        return 1.0
 
     def update(
         self,
@@ -230,7 +273,6 @@ class ByteTracker:
         frame_h: int,
     ) -> list[TrackedVehicle]:
         """현재 프레임 검출 결과로 트랙을 갱신하고 확정(confirmed) 활성 트랙 목록을 반환한다."""
-        # 1) 모든 기존 트랙 칼만 예측 수행
         track_ids = list(self._tracks.keys())
         pred_boxes: list[tuple[float, float, float, float]] = []
         for tid in track_ids:
@@ -243,7 +285,6 @@ class ByteTracker:
         high_dets = [d for d in detections if d[4] >= self.high_thresh]
         low_dets = [d for d in detections if self.low_thresh <= d[4] < self.high_thresh]
 
-        # 2) 1차 매칭: 기존 트랙 <-> 고신뢰도 검출
         matched_t_idx: set[int] = set()
         matched_high_idx: set[int] = set()
 
@@ -251,7 +292,13 @@ class ByteTracker:
         if track_ids and high_dets:
             missed1 = [self._tracks[tid].time_since_update for tid in track_ids]
             cost1 = _association_cost_matrix(
-                pred_boxes, [d[:4] for d in high_dets], frame_scale=frame_scale, missed_frames=missed1
+                pred_boxes,
+                [d[:4] for d in high_dets],
+                frame_scale=frame_scale,
+                missed_frames=missed1,
+                anchor_y=self.ground_anchor_y,
+                homography=self.homography,
+                frame_h=float(frame_h),
             )
             r_ind, c_ind = linear_sum_assignment(cost1)
             for r, c in zip(r_ind, c_ind):
@@ -260,13 +307,18 @@ class ByteTracker:
                     matched_high_idx.add(int(c))
                     self._apply_match(self._tracks[track_ids[r]], high_dets[c], timestamp, frame_w, frame_h)
 
-        # 3) 2차 매칭 (ByteTrack 핵심): 미매칭 트랙 <-> 저신뢰도 검출 (가림/원거리 흐림 복구)
         unmatched_t_indices = [i for i in range(len(track_ids)) if i not in matched_t_idx]
         if unmatched_t_indices and low_dets:
             rem_boxes = [pred_boxes[i] for i in unmatched_t_indices]
             missed2 = [self._tracks[track_ids[i]].time_since_update for i in unmatched_t_indices]
             cost2 = _association_cost_matrix(
-                rem_boxes, [d[:4] for d in low_dets], frame_scale=frame_scale, missed_frames=missed2
+                rem_boxes,
+                [d[:4] for d in low_dets],
+                frame_scale=frame_scale,
+                missed_frames=missed2,
+                anchor_y=self.ground_anchor_y,
+                homography=self.homography,
+                frame_h=float(frame_h),
             )
             r_ind2, c_ind2 = linear_sum_assignment(cost2)
             for r2, c2 in zip(r_ind2, c_ind2):
@@ -281,14 +333,12 @@ class ByteTracker:
                         frame_h,
                     )
 
-        # 4) 미매칭 고신뢰도 검출 -> 신규 트랙 생성
         for d_idx, det in enumerate(high_dets):
             if d_idx in matched_high_idx:
                 continue
             x1, y1, x2, y2, conf, vtype = det
             tid = self._next_id
             self._next_id += 1
-            # 수십 일 연속 가동 시 정수 오버플로 방지 래핑 (10억 단위)
             if self._next_id > 1_000_000_000:
                 self._next_id = 1
 
@@ -302,12 +352,11 @@ class ByteTracker:
                 latest_conf=conf,
             )
             area = max(16.0, (x2 - x1) * (y2 - y1))
-            tr.add_vote(vtype, conf, area)
-            gx, gy = tr.ground_point_norm(frame_w, frame_h)
+            tr.add_vote(vtype, conf, area, depth_scale=self._depth_scale_for_box(y2, frame_h))
+            gx, gy = tr.ground_point_norm(frame_w, frame_h, self.ground_anchor_y)
             tr.trail.append((timestamp, gx, gy))
             self._tracks[tid] = tr
 
-        # 5) 수명이 다한(max_lost_frames 초과) 트랙 즉시 정리 (메모리 누수 차단)
         expired = [
             tid
             for tid, tr in self._tracks.items()
@@ -317,7 +366,6 @@ class ByteTracker:
         for tid in expired:
             del self._tracks[tid]
 
-        # 6) 확정된(confirmed) 트랙만 반환 (순간 노이즈 제거)
         confirmed: list[TrackedVehicle] = [
             tr
             for tr in self._tracks.values()
@@ -326,8 +374,8 @@ class ByteTracker:
         ]
         return confirmed
 
-    @staticmethod
     def _apply_match(
+        self,
         tr: TrackedVehicle,
         det: tuple[float, float, float, float, float, VehicleClassKey],
         timestamp: float,
@@ -340,6 +388,6 @@ class ByteTracker:
         tr.time_since_update = 0
         tr.last_seen_ts = timestamp
         area = max(16.0, (x2 - x1) * (y2 - y1))
-        tr.add_vote(vtype, conf, area)
-        gx, gy = tr.ground_point_norm(frame_w, frame_h)
+        tr.add_vote(vtype, conf, area, depth_scale=self._depth_scale_for_box(y2, frame_h))
+        gx, gy = tr.ground_point_norm(frame_w, frame_h, self.ground_anchor_y)
         tr.trail.append((timestamp, gx, gy))

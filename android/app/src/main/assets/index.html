@@ -123,8 +123,19 @@
           </div>
         </label>
 
+        <label class="m-field">
+          <span>비스듬히 내려다보는 카메라 부각 (Pitch: <strong class="mono" id="lbl-m-pitch">32°</strong>)</span>
+          <input type="range" id="inp-m-pitch" min="18" max="65" step="1" value="32" style="width:100%" />
+        </label>
+
+        <label class="m-field">
+          <span>대각선 방위각 회전 (Yaw: <strong class="mono" id="lbl-m-yaw">-8°</strong>)</span>
+          <input type="range" id="inp-m-yaw" min="-45" max="45" step="1" value="-8" style="width:100%" />
+        </label>
+
         <div class="row-between">
-          <button type="button" class="m-btn m-btn-danger" id="btn-reset-session">현재 세션 카운트 초기화</button>
+          <button type="button" class="m-btn m-btn-secondary" id="btn-apply-angle">경사 각도 게이트 맞춤</button>
+          <button type="button" class="m-btn m-btn-danger" id="btn-reset-session">세션 카운트 초기화</button>
         </div>
 
         <hr class="m-hr" />

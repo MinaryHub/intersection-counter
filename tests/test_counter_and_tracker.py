@@ -209,3 +209,106 @@ def test_onnx_detector_and_smart_roi() -> None:
     res_tiled = det.detect(dummy_img, preset="accurate_960", roi_norm=roi)
     assert isinstance(res_fast, list)
     assert isinstance(res_tiled, list)
+
+
+def test_steep_oblique_3way_homography_rectification() -> None:
+    """낮은 부각(20°)과 큰 대각선 방위각(-36°)의 비스듬한 카메라에서도 호모그래피 지면 보정으로 삼거리 회전이 정확히 판별되는지 검증."""
+    from app.models import PerspectiveConfig, default_perspective_quad
+
+    pitch, yaw = 20.0, -36.0
+    gates = default_gates_for_mode("3way", pitch_deg=pitch, yaw_deg=yaw)
+    persp = PerspectiveConfig(
+        enabled=True,
+        camera_pitch_deg=pitch,
+        camera_yaw_deg=yaw,
+        quad=default_perspective_quad(pitch, yaw),
+        auto_quad_from_gates=False,
+    )
+    cfg = SystemConfig(intersection_mode="3way", gates=gates, perspective=persp)
+    counter = IntersectionCounter(cfg)
+
+    assert counter.classify_movement("W", "E") == "straight"
+    assert counter.classify_movement("E", "W") == "straight"
+    assert counter.classify_movement("W", "S") == "right"
+    assert counter.classify_movement("E", "S") == "left"
+    assert counter.classify_movement("S", "W") == "left"
+    assert counter.classify_movement("S", "E") == "right"
+
+
+def test_oblique_3d_tall_bus_height_parallax_ground_anchor() -> None:
+    """비스듬한 뷰에서 대형 버스의 3D 지붕 상단(y1)이 북측 게이트 위로 솟아오르더라도 하단 타이어 접지점(0.86)으로 오카운팅 없이 서->동 직진 판정되는지 검증."""
+    from app.models import PerspectiveConfig
+
+    cfg = SystemConfig(
+        intersection_mode="4way",
+        gates=default_gates_for_mode("4way", pitch_deg=32.0, yaw_deg=-8.0),
+        perspective=PerspectiveConfig(camera_pitch_deg=32.0, camera_yaw_deg=-8.0, ground_anchor_y=0.86),
+    )
+    counter = IntersectionCounter(cfg)
+    tracker = ByteTracker(
+        min_hits=2,
+        ground_anchor_y=cfg.perspective.ground_anchor_y,
+        homography=counter.homography,
+    )
+
+    fw, fh = 1000, 1000
+    # 타이어 접지점 y2 ≈ 500(동서 본선)을 주행하지만, 3D 버스 차체 높이가 커서 지붕 y1 = 230(북측 게이트 y≈300 상단 침범!)인 시나리오
+    events = []
+    ts = 1_710_000_000.0
+    for cx in (160.0, 290.0, 430.0, 560.0, 690.0, 820.0):
+        ts += 0.12
+        tall_bus_box = (cx - 42.0, 230.0, cx + 42.0, 515.0, 0.91, "bus")
+        confirmed = tracker.update([tall_bus_box], timestamp=ts, frame_w=fw, frame_h=fh)
+        events.extend(counter.process_tracks(confirmed, tracker.all_known_ids, fw, fh, ts))
+
+    assert len(events) == 1
+    assert events[0].entry_gate_id == "W"
+    assert events[0].exit_gate_id == "E"
+    assert events[0].movement_type == "straight"
+    assert events[0].vehicle_type == "bus"
+
+
+def test_3d_oblique_simulator_perspective_scale_and_counting() -> None:
+    """3D 경사 조망 시뮬레이터에서 원거리(상단) 차량이 근거리(하단) 차량보다 원근 축소되어 투영되고 실제 O-D 카운트가 집계되는지 검증."""
+    from app.models import PerspectiveConfig, default_perspective_quad
+    from app.simulator import IntersectionSimulator
+
+    pitch, yaw = 30.0, -18.0
+    sim = IntersectionSimulator(width=1280, height=720, layout="4way", density="high", pitch_deg=pitch, yaw_deg=yaw)
+    cfg = SystemConfig(
+        intersection_mode="4way",
+        gates=default_gates_for_mode("4way", pitch_deg=pitch, yaw_deg=yaw),
+        perspective=PerspectiveConfig(
+            camera_pitch_deg=pitch,
+            camera_yaw_deg=yaw,
+            quad=default_perspective_quad(pitch, yaw),
+        ),
+    )
+    counter = IntersectionCounter(cfg)
+    tracker = ByteTracker(min_hits=2, ground_anchor_y=cfg.perspective.ground_anchor_y, homography=counter.homography)
+
+    # 고정 dt(0.08초)로 140스텝 고속 전진 시뮬레이션 수행
+    total_events = 0
+    far_heights: list[float] = []
+    near_heights: list[float] = []
+    sim_ts = 1_720_000_000.0
+    for _ in range(140):
+        sim._last_ts -= 0.08
+        sim_ts += 0.08
+        frame, dets = sim.step()
+        assert frame.shape == (720, 1280, 3)
+        for x1, y1, x2, y2, _, vcls in dets:
+            if vcls == "car":
+                if y2 < 290:
+                    far_heights.append(y2 - y1)
+                elif y2 > 500:
+                    near_heights.append(y2 - y1)
+        confirmed = tracker.update(dets, timestamp=sim_ts, frame_w=1280, frame_h=720)
+        evs = counter.process_tracks(confirmed, tracker.all_known_ids, 1280, 720, sim_ts)
+        total_events += len(evs)
+
+    assert total_events >= 3
+    if far_heights and near_heights:
+        # 비스듬한 원근 투영에 의해 근거리 승용차 픽셀 높이가 원거리 승용차보다 뚜렷하게 커야 함
+        assert float(np.mean(near_heights)) > float(np.mean(far_heights)) * 1.35
+

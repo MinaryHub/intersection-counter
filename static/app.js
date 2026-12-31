@@ -22,8 +22,10 @@
   const state = {
     config: null,
     draftGates: [],
+    draftQuad: [],
+    quadManuallyEdited: false,
     editMode: false,
-    dragging: null, // { gateIdx, pointKey: 'p1' | 'p2' | 'whole', startX, startY, origP1, origP2 }
+    dragging: null, // { kind: 'gate'|'quad', gateIdx, pointKey, quadIdx, startX, startY, origP1, origP2 }
     summary: null,
     health: null,
     ws: null,
@@ -50,6 +52,7 @@
     btnPreset3Way: document.getElementById("btn-preset-3way"),
     btnToggleEdit: document.getElementById("btn-toggle-edit"),
     editBanner: document.getElementById("edit-mode-banner"),
+    btnResetQuad: document.getElementById("btn-reset-quad"),
     btnAddGate: document.getElementById("btn-add-gate"),
     btnSaveGates: document.getElementById("btn-save-gates"),
     btnCancelGates: document.getElementById("btn-cancel-gates"),
@@ -106,6 +109,18 @@
     inpRtspUrl: document.getElementById("inp-rtsp-url"),
     selSimLayout: document.getElementById("sel-sim-layout"),
     selSimDensity: document.getElementById("sel-sim-density"),
+
+    lblPerspSummary: document.getElementById("lbl-persp-summary"),
+    inpCamPitch: document.getElementById("inp-cam-pitch"),
+    lblPitchVal: document.getElementById("lbl-pitch-val"),
+    inpCamYaw: document.getElementById("inp-cam-yaw"),
+    lblYawVal: document.getElementById("lbl-yaw-val"),
+    inpGroundAnchor: document.getElementById("inp-ground-anchor"),
+    lblAnchorVal: document.getElementById("lbl-anchor-val"),
+    chkPerspEnabled: document.getElementById("chk-persp-enabled"),
+    chkFarBoost: document.getElementById("chk-far-boost"),
+    chkShowGrid: document.getElementById("chk-show-grid"),
+
     selDetectorPreset: document.getElementById("sel-detector-preset"),
     inpConfThresh: document.getElementById("inp-conf-thresh"),
     lblConfVal: document.getElementById("lbl-conf-val"),
@@ -155,11 +170,20 @@
 
   function applyConfigToState(cfg) {
     state.config = cfg;
+    const persp = cfg.perspective || {};
+    const pitch = Math.round(persp.camera_pitch_deg ?? 32);
+    const yaw = Math.round(persp.camera_yaw_deg ?? -8);
+    const anchor = Number(persp.ground_anchor_y ?? 0.86);
+
     if (!state.editMode) {
       state.draftGates = JSON.parse(JSON.stringify(cfg.gates || []));
+      state.draftQuad = JSON.parse(
+        JSON.stringify(persp.quad || [[0.27, 0.32], [0.66, 0.28], [0.85, 0.73], [0.20, 0.85]])
+      );
+      state.quadManuallyEdited = !Boolean(persp.auto_quad_from_gates ?? true);
     }
     const modeKo = cfg.intersection_mode === "3way" ? "삼거리(3지)" : cfg.intersection_mode === "4way" ? "사거리(4지)" : "사용자 지정";
-    el.sessionLabel.textContent = `활성 세션: ${cfg.session_name} · ${modeKo} 모드`;
+    el.sessionLabel.textContent = `활성 세션: ${cfg.session_name} · ${modeKo} · 경사 뷰(부각 ${pitch}° / 방위각 ${yaw}°)`;
 
     // 폼 동기화
     el.inpSessionName.value = cfg.session_name || "";
@@ -176,6 +200,25 @@
     el.inpRtspUrl.value = cfg.camera.rtsp_url || "";
     el.selSimLayout.value = cfg.camera.simulator_layout || "4way";
     el.selSimDensity.value = cfg.camera.simulator_density || "normal";
+
+    if (el.inpCamPitch) {
+      el.inpCamPitch.value = String(pitch);
+      el.lblPitchVal.textContent = `${pitch}°`;
+    }
+    if (el.inpCamYaw) {
+      el.inpCamYaw.value = String(yaw);
+      el.lblYawVal.textContent = `${yaw > 0 ? "+" : ""}${yaw}°`;
+    }
+    if (el.lblPerspSummary) {
+      el.lblPerspSummary.textContent = `부각 ${pitch}° · 방위각 ${yaw > 0 ? "+" : ""}${yaw}°`;
+    }
+    if (el.inpGroundAnchor) {
+      el.inpGroundAnchor.value = anchor.toFixed(2);
+      el.lblAnchorVal.textContent = anchor.toFixed(2);
+    }
+    if (el.chkPerspEnabled) el.chkPerspEnabled.checked = Boolean(persp.enabled ?? true);
+    if (el.chkFarBoost) el.chkFarBoost.checked = Boolean(persp.far_zone_boost ?? true);
+    if (el.chkShowGrid) el.chkShowGrid.checked = Boolean(persp.show_ground_grid ?? true);
 
     el.selDetectorPreset.value = cfg.inference.preset || "balanced_800";
     el.inpConfThresh.value = cfg.inference.conf_threshold ?? 0.24;
@@ -472,7 +515,26 @@
       .join("");
   }
 
-  // ── 영상 위 인터랙티브 게이트 · 한글 라벨 · ROI 오버레이 Canvas ──
+  function buildLocalQuadGrid(quad, steps = 4) {
+    if (!Array.isArray(quad) || quad.length !== 4) return [];
+    const [nw, ne, se, sw] = quad;
+    const bilerp = (u, v) => {
+      const topX = nw[0] * (1 - u) + ne[0] * u;
+      const topY = nw[1] * (1 - u) + ne[1] * u;
+      const botX = sw[0] * (1 - u) + se[0] * u;
+      const botY = sw[1] * (1 - u) + se[1] * u;
+      return [topX * (1 - v) + botX * v, topY * (1 - v) + botY * v];
+    };
+    const lines = [];
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      lines.push([bilerp(t, 0), bilerp(t, 1)]);
+      lines.push([bilerp(0, t), bilerp(1, t)]);
+    }
+    return lines;
+  }
+
+  // ── 영상 위 인터랙티브 게이트 · 3D 원근 지면 격자 · 한글 라벨 · ROI 오버레이 Canvas ──
   function renderOverlayCanvas() {
     const canvas = el.overlayCanvas;
     const rect = el.viewport.getBoundingClientRect();
@@ -495,6 +557,7 @@
       ? state.draftGates
       : (state.config && state.config.gates ? state.config.gates : []);
     const enabledGates = gates.filter((g) => g.enabled !== false);
+    const perspCfg = (state.config && state.config.perspective) || {};
 
     // 1) Smart ROI 영역 표시 (편집 모드 시 강조)
     const effRoi = state.health && state.health.effective_roi;
@@ -505,15 +568,70 @@
       const rh = (effRoi[3] - effRoi[1]) * h;
       ctx.save();
       ctx.setLineDash([6, 5]);
-      ctx.strokeStyle = state.editMode ? "rgba(56, 189, 248, 0.75)" : "rgba(159, 176, 195, 0.35)";
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = state.editMode ? "rgba(56, 189, 248, 0.72)" : "rgba(159, 176, 195, 0.28)";
+      ctx.lineWidth = 1.4;
       ctx.strokeRect(rx, ry, rw, rh);
       ctx.setLineDash([]);
-      ctx.fillStyle = "rgba(11, 16, 22, 0.72)";
-      ctx.fillRect(rx + 4, ry + 4, 148, 19);
+      ctx.fillStyle = "rgba(11, 16, 22, 0.76)";
+      ctx.fillRect(rx + 4, ry + 4, 166, 19);
       ctx.fillStyle = "#9fb0c3";
       ctx.font = "600 11px sans-serif";
-      ctx.fillText("원거리 ROI 집중 검출 영역", rx + 9, ry + 17);
+      ctx.fillText("원거리 ROI + 상단 집중 줌", rx + 9, ry + 17);
+      ctx.restore();
+    }
+
+    // 1.5) 3D 원근 호모그래피 지면 보정 격자 (Perspective Ground Grid) 및 4점 기준 핸들
+    const showGrid = state.editMode || (perspCfg.enabled !== false && perspCfg.show_ground_grid !== false);
+    const activeQuad = state.editMode
+      ? state.draftQuad
+      : ((state.health && state.health.perspective_quad) || perspCfg.quad || []);
+
+    if (showGrid && Array.isArray(activeQuad) && activeQuad.length === 4) {
+      const gridLines = state.editMode
+        ? buildLocalQuadGrid(activeQuad, 4)
+        : ((state.health && state.health.perspective_grid && state.health.perspective_grid.length)
+            ? state.health.perspective_grid
+            : buildLocalQuadGrid(activeQuad, 4));
+
+      ctx.save();
+      ctx.strokeStyle = state.editMode ? "rgba(45, 212, 191, 0.45)" : "rgba(45, 212, 191, 0.19)";
+      ctx.lineWidth = state.editMode ? 1.4 : 1.0;
+      for (const seg of gridLines) {
+        ctx.beginPath();
+        ctx.moveTo(seg[0][0] * w, seg[0][1] * h);
+        ctx.lineTo(seg[1][0] * w, seg[1][1] * h);
+        ctx.stroke();
+      }
+
+      // 외곽 원근 사각형 테두리
+      ctx.beginPath();
+      activeQuad.forEach((pt, idx) => {
+        if (idx === 0) ctx.moveTo(pt[0] * w, pt[1] * h);
+        else ctx.lineTo(pt[0] * w, pt[1] * h);
+      });
+      ctx.closePath();
+      ctx.strokeStyle = state.editMode ? "rgba(45, 212, 191, 0.88)" : "rgba(45, 212, 191, 0.36)";
+      ctx.lineWidth = state.editMode ? 2.0 : 1.2;
+      ctx.stroke();
+
+      // 경사 뷰 각도 HUD 태그 (북측 도로 배지와 겹치지 않도록 우측 상단 배치)
+      const pDeg = Math.round((state.health && state.health.camera_pitch_deg) ?? perspCfg.camera_pitch_deg ?? 32);
+      const yDeg = Math.round((state.health && state.health.camera_yaw_deg) ?? perspCfg.camera_yaw_deg ?? -8);
+      const hudTxt = `경사 조망 지면 보정 · 부각 ${pDeg}° / 방위각 ${yDeg > 0 ? "+" : ""}${yDeg}°`;
+      ctx.font = "600 11px Pretendard, 'Malgun Gothic', sans-serif";
+      const htw = ctx.measureText(hudTxt).width;
+      const roiRight = effRoi ? effRoi[2] * w : w - 12;
+      const roiTop = effRoi ? effRoi[1] * h : 10;
+      const hx = Math.max(8, Math.min(w - htw - 20, roiRight - htw - 18));
+      const hy = Math.max(8, roiTop + 4);
+      ctx.fillStyle = "rgba(9, 18, 26, 0.84)";
+      ctx.strokeStyle = "rgba(45, 212, 191, 0.55)";
+      ctx.lineWidth = 1;
+      roundRect(ctx, hx, hy, htw + 14, 19, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#5eead4";
+      ctx.fillText(hudTxt, hx + 7, hy + 13.5);
       ctx.restore();
     }
 
@@ -550,7 +668,6 @@
       const my = 0.5 * (y1 + y2);
       const color = g.color || "#38bdf8";
 
-      // 외곽 어두운 스트로크 + 본선
       ctx.beginPath();
       ctx.moveTo(x1, y1);
       ctx.lineTo(x2, y2);
@@ -567,7 +684,6 @@
       ctx.lineCap = "round";
       ctx.stroke();
 
-      // 교차로 중심을 향하는 진입 화살표 표시
       const vx = cx - mx;
       const vy = cy - my;
       const vlen = Math.hypot(vx, vy) || 1;
@@ -583,7 +699,6 @@
       ctx.lineWidth = 2.2;
       ctx.stroke();
 
-      // 화살촉
       const headLen = 7;
       const angle = Math.atan2(uy, ux);
       ctx.beginPath();
@@ -594,7 +709,6 @@
       ctx.fillStyle = color;
       ctx.fill();
 
-      // 게이트 이름 + 실시간 진입/진출 배지
       const gt = gateTotals[g.id] || { in: 0, out: 0 };
       const labelText = `${g.name}  진입 ${gt.in} · 진출 ${gt.out}`;
       ctx.font = "600 12px Pretendard, 'Malgun Gothic', sans-serif";
@@ -612,7 +726,6 @@
       ctx.fillStyle = "#f1f5f9";
       ctx.fillText(labelText, bx + 7, by + 15);
 
-      // 편집 모드일 때 양 끝 드래그 핸들 렌더링
       if (state.editMode) {
         for (const [px, py] of [[x1, y1], [x2, y2]]) {
           ctx.beginPath();
@@ -625,6 +738,31 @@
         }
       }
     });
+
+    // 4) 편집 모드: 4개 원근 지면 기준점(청록 마름모 P1~P4) 핸들 렌더링
+    if (state.editMode && Array.isArray(state.draftQuad) && state.draftQuad.length === 4) {
+      const qLabels = ["P1 원거리좌", "P2 원거리우", "P3 근거리우", "P4 근거리좌"];
+      state.draftQuad.forEach((pt, idx) => {
+        const qx = pt[0] * w;
+        const qy = pt[1] * h;
+        const r = 9;
+        ctx.beginPath();
+        ctx.moveTo(qx, qy - r);
+        ctx.lineTo(qx + r, qy);
+        ctx.lineTo(qx, qy + r);
+        ctx.lineTo(qx - r, qy);
+        ctx.closePath();
+        ctx.fillStyle = "#082f49";
+        ctx.fill();
+        ctx.lineWidth = 2.4;
+        ctx.strokeStyle = "#2dd4bf";
+        ctx.stroke();
+
+        ctx.font = "700 10.5px sans-serif";
+        ctx.fillStyle = "#5eead4";
+        ctx.fillText(qLabels[idx], Math.min(w - 68, Math.max(6, qx + 11)), Math.max(14, qy + 4));
+      });
+    }
 
     ctx.restore();
   }
@@ -643,7 +781,7 @@
     ctx.closePath();
   }
 
-  // ── 게이트 마우스/터치 드래그 편집 인터랙션 ──
+  // ── 게이트 및 4점 원근 사각형 마우스/터치 드래그 편집 인터랙션 ──
   function setEditMode(enabled) {
     state.editMode = enabled;
     el.btnToggleEdit.classList.toggle("active", enabled);
@@ -652,6 +790,14 @@
     el.overlayCanvas.classList.toggle("editable", enabled);
     if (enabled && state.config) {
       state.draftGates = JSON.parse(JSON.stringify(state.config.gates || []));
+      const qSrc =
+        (state.health && state.health.perspective_quad) ||
+        (state.config.perspective && state.config.perspective.quad) ||
+        [[0.27, 0.32], [0.66, 0.28], [0.85, 0.73], [0.20, 0.85]];
+      state.draftQuad = JSON.parse(JSON.stringify(qSrc));
+      state.quadManuallyEdited = !Boolean(
+        state.config.perspective && (state.config.perspective.auto_quad_from_gates ?? true)
+      );
       renderGateListEditor();
     }
     renderOverlayCanvas();
@@ -694,8 +840,9 @@
 
   function getPointerNorm(evt) {
     const rect = el.overlayCanvas.getBoundingClientRect();
-    const clientX = evt.touches ? evt.touches[0].clientX : evt.clientX;
-    const clientY = evt.touches ? evt.touches[0].clientY : evt.clientY;
+    const touch = evt.touches && evt.touches[0] ? evt.touches[0] : null;
+    const clientX = touch ? touch.clientX : evt.clientX;
+    const clientY = touch ? touch.clientY : evt.clientY;
     const nx = Math.max(0.02, Math.min(0.98, (clientX - rect.left) / Math.max(1, rect.width)));
     const ny = Math.max(0.02, Math.min(0.98, (clientY - rect.top) / Math.max(1, rect.height)));
     return { nx, ny, px: clientX - rect.left, py: clientY - rect.top, w: rect.width, h: rect.height };
@@ -713,32 +860,51 @@
   el.overlayCanvas.addEventListener("mousedown", onCanvasPointerDown);
   window.addEventListener("mousemove", onCanvasPointerMove);
   window.addEventListener("mouseup", () => { state.dragging = null; });
+  el.overlayCanvas.addEventListener("touchstart", onCanvasPointerDown, { passive: false });
+  window.addEventListener("touchmove", onCanvasPointerMove, { passive: false });
+  window.addEventListener("touchend", () => { state.dragging = null; });
 
   function onCanvasPointerDown(evt) {
     if (!state.editMode) return;
     const { nx, ny, px, py, w, h } = getPointerNorm(evt);
 
-    // 1) 끝점 핸들 우선 검사 (반경 15px)
+    // 0) 4점 원근 사각형 마름모 핸들 검사 (반경 16px)
+    if (Array.isArray(state.draftQuad) && state.draftQuad.length === 4) {
+      for (let q = 0; q < 4; q++) {
+        const qx = state.draftQuad[q][0] * w;
+        const qy = state.draftQuad[q][1] * h;
+        if (Math.hypot(px - qx, py - qy) <= 16) {
+          state.dragging = { kind: "quad", quadIdx: q };
+          if (evt.cancelable) evt.preventDefault();
+          return;
+        }
+      }
+    }
+
+    // 1) 게이트 끝점 핸들 검사 (반경 15px)
     for (let i = state.draftGates.length - 1; i >= 0; i--) {
       const g = state.draftGates[i];
       const p1x = g.p1[0] * w, p1y = g.p1[1] * h;
       const p2x = g.p2[0] * w, p2y = g.p2[1] * h;
       if (Math.hypot(px - p1x, py - p1y) <= 15) {
-        state.dragging = { gateIdx: i, pointKey: "p1" };
+        state.dragging = { kind: "gate", gateIdx: i, pointKey: "p1" };
+        if (evt.cancelable) evt.preventDefault();
         return;
       }
       if (Math.hypot(px - p2x, py - p2y) <= 15) {
-        state.dragging = { gateIdx: i, pointKey: "p2" };
+        state.dragging = { kind: "gate", gateIdx: i, pointKey: "p2" };
+        if (evt.cancelable) evt.preventDefault();
         return;
       }
     }
 
-    // 2) 선분 자체 드래그 (평행 이동)
+    // 2) 게이트 선분 자체 드래그 (평행 이동)
     for (let i = state.draftGates.length - 1; i >= 0; i--) {
       const g = state.draftGates[i];
       const d = pointToSegPx(px, py, g.p1[0] * w, g.p1[1] * h, g.p2[0] * w, g.p2[1] * h);
       if (d <= 12) {
         state.dragging = {
+          kind: "gate",
           gateIdx: i,
           pointKey: "whole",
           startX: nx,
@@ -746,6 +912,7 @@
           origP1: [...g.p1],
           origP2: [...g.p2],
         };
+        if (evt.cancelable) evt.preventDefault();
         return;
       }
     }
@@ -753,7 +920,16 @@
 
   function onCanvasPointerMove(evt) {
     if (!state.editMode || !state.dragging) return;
+    if (evt.cancelable && evt.touches) evt.preventDefault();
     const { nx, ny } = getPointerNorm(evt);
+
+    if (state.dragging.kind === "quad") {
+      state.draftQuad[state.dragging.quadIdx] = [Number(nx.toFixed(4)), Number(ny.toFixed(4))];
+      state.quadManuallyEdited = true;
+      renderOverlayCanvas();
+      return;
+    }
+
     const g = state.draftGates[state.dragging.gateIdx];
     if (!g) return;
 
@@ -780,6 +956,17 @@
   el.btnToggleEdit.addEventListener("click", () => setEditMode(!state.editMode));
   el.btnCancelGates.addEventListener("click", () => setEditMode(false));
 
+  if (el.btnResetQuad) {
+    el.btnResetQuad.addEventListener("click", () => {
+      state.quadManuallyEdited = false;
+      if (state.health && state.health.perspective_quad) {
+        state.draftQuad = JSON.parse(JSON.stringify(state.health.perspective_quad));
+      }
+      renderOverlayCanvas();
+      showToast("저장 시 카메라 각도와 게이트 위치에 맞춰 원근 사각형이 자동 정렬됩니다.");
+    });
+  }
+
   el.btnAddGate.addEventListener("click", () => {
     const nextNum = state.draftGates.length + 1;
     const gid = `G${nextNum}_${Date.now().toString().slice(-3)}`;
@@ -800,6 +987,10 @@
     if (!state.config) return;
     const nextCfg = JSON.parse(JSON.stringify(state.config));
     nextCfg.gates = state.draftGates;
+    nextCfg.perspective = nextCfg.perspective || {};
+    nextCfg.perspective.quad = state.draftQuad;
+    nextCfg.perspective.auto_quad_from_gates = !state.quadManuallyEdited;
+
     if (nextCfg.gates.length === 3) nextCfg.intersection_mode = "3way";
     else if (nextCfg.gates.length === 4) nextCfg.intersection_mode = "4way";
     else nextCfg.intersection_mode = "custom";
@@ -811,18 +1002,26 @@
       });
       setEditMode(false);
       applyConfigToState(res.config);
-      showToast("게이트 위치와 방향 설정이 저장되었습니다.");
+      showToast("원근 지면 보정 기준점과 도로 게이트 설정이 저장되었습니다.");
     } catch (err) {
       showToast(`저장 실패: ${err.message}`);
     }
   });
 
-  async function applyPreset(mode) {
+  async function applyPreset(mode, angleOverride = null) {
     try {
-      const res = await fetchJson(`/api/preset/${mode}`, { method: "POST" });
+      const opts = { method: "POST" };
+      if (angleOverride) {
+        opts.body = JSON.stringify(angleOverride);
+      }
+      const res = await fetchJson(`/api/preset/${mode}`, opts);
       setEditMode(false);
       applyConfigToState(res.config);
-      showToast(mode === "3way" ? "삼거리(3지) 게이트 프리셋이 적용되었습니다." : "사거리(4지) 게이트 프리셋이 적용되었습니다.");
+      const p = Math.round(res.config.perspective.camera_pitch_deg);
+      const y = Math.round(res.config.perspective.camera_yaw_deg);
+      showToast(
+        `${mode === "3way" ? "삼거리(3지)" : "사거리(4지)"} 경사 원근 배치 적용 (부각 ${p}° · 방위각 ${y > 0 ? "+" : ""}${y}°)`
+      );
     } catch (err) {
       showToast(`프리셋 적용 오류: ${err.message}`);
     }
@@ -830,6 +1029,58 @@
 
   el.btnPreset4Way.addEventListener("click", () => applyPreset("4way"));
   el.btnPreset3Way.addEventListener("click", () => applyPreset("3way"));
+
+  // 카메라 조망 각도 빠른 프리셋 칩 클릭
+  document.querySelectorAll(".angle-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const pitch = Number(chip.dataset.pitch || 32);
+      const yaw = Number(chip.dataset.yaw || -8);
+      if (el.inpCamPitch) {
+        el.inpCamPitch.value = String(pitch);
+        el.lblPitchVal.textContent = `${pitch}°`;
+      }
+      if (el.inpCamYaw) {
+        el.inpCamYaw.value = String(yaw);
+        el.lblYawVal.textContent = `${yaw > 0 ? "+" : ""}${yaw}°`;
+      }
+      const currMode =
+        state.config && state.config.intersection_mode === "3way" ? "3way" : "4way";
+      applyPreset(currMode, { camera_pitch_deg: pitch, camera_yaw_deg: yaw });
+    });
+  });
+
+  if (el.inpCamPitch) {
+    el.inpCamPitch.addEventListener("input", () => {
+      const p = Number(el.inpCamPitch.value);
+      const y = Number(el.inpCamYaw ? el.inpCamYaw.value : -8);
+      el.lblPitchVal.textContent = `${p}°`;
+      if (el.lblPerspSummary) {
+        el.lblPerspSummary.textContent = `부각 ${p}° · 방위각 ${y > 0 ? "+" : ""}${y}°`;
+      }
+      const recAnchor = Math.max(0.74, Math.min(0.93, 0.96 - 0.003 * p));
+      if (el.inpGroundAnchor) {
+        el.inpGroundAnchor.value = recAnchor.toFixed(2);
+        el.lblAnchorVal.textContent = recAnchor.toFixed(2);
+      }
+    });
+  }
+
+  if (el.inpCamYaw) {
+    el.inpCamYaw.addEventListener("input", () => {
+      const p = Number(el.inpCamPitch ? el.inpCamPitch.value : 32);
+      const y = Number(el.inpCamYaw.value);
+      el.lblYawVal.textContent = `${y > 0 ? "+" : ""}${y}°`;
+      if (el.lblPerspSummary) {
+        el.lblPerspSummary.textContent = `부각 ${p}° · 방위각 ${y > 0 ? "+" : ""}${y}°`;
+      }
+    });
+  }
+
+  if (el.inpGroundAnchor) {
+    el.inpGroundAnchor.addEventListener("input", () => {
+      el.lblAnchorVal.textContent = Number(el.inpGroundAnchor.value).toFixed(2);
+    });
+  }
 
   el.btnPause.addEventListener("click", async () => {
     const nextPaused = !(state.health && state.health.paused);
@@ -848,7 +1099,6 @@
     window.location.href = "/api/export/csv";
   });
 
-  // 테이블 뷰 전환
   el.tabRouteDetail.addEventListener("click", () => {
     el.tabRouteDetail.classList.add("active");
     el.tabOdMatrix.classList.remove("active");
@@ -863,7 +1113,6 @@
     el.viewRouteDetail.classList.add("hidden");
   });
 
-  // 우측 사이드 탭 전환
   el.sideTabLive.addEventListener("click", () => {
     el.sideTabLive.classList.add("active");
     el.sideTabSettings.classList.remove("active");
@@ -883,7 +1132,6 @@
     el.lblConfVal.textContent = Number(el.inpConfThresh.value).toFixed(2);
   });
 
-  // USB 카메라 / 캡처보드 스캔
   el.btnScanUsb.addEventListener("click", async () => {
     el.btnScanUsb.disabled = true;
     el.btnScanUsb.textContent = "탐색 중...";
@@ -908,7 +1156,6 @@
     }
   });
 
-  // 동영상 파일 업로드 및 즉시 분석
   el.btnUploadVideo.addEventListener("click", async () => {
     const file = el.inpVideoUpload.files && el.inpVideoUpload.files[0];
     if (!file) {
@@ -924,7 +1171,7 @@
       if (!res.ok) throw new Error(await res.text());
       const payload = await res.json();
       applyConfigToState(payload.config);
-      showToast("동영상 업로드 완료 — 실제 YOLOv8 ONNX 분석을 시작합니다.");
+      showToast("동영상 업로드 완료 — 실제 YOLOv8 ONNX 경사 원근 분석을 시작합니다.");
     } catch (err) {
       showToast(`업로드 오류: ${err.message}`);
     } finally {
@@ -940,6 +1187,11 @@
     const nextCfg = JSON.parse(JSON.stringify(state.config));
     const [rw, rh] = (el.selResolution.value || "1280x720").split("x").map(Number);
 
+    const prevPitch = Number((nextCfg.perspective && nextCfg.perspective.camera_pitch_deg) ?? 32);
+    const prevYaw = Number((nextCfg.perspective && nextCfg.perspective.camera_yaw_deg) ?? -8);
+    const nextPitch = Number(el.inpCamPitch ? el.inpCamPitch.value : 32);
+    const nextYaw = Number(el.inpCamYaw ? el.inpCamYaw.value : -8);
+
     nextCfg.session_name = el.inpSessionName.value.trim() || "교차로 교통량 조사 #1";
     nextCfg.camera.source_type = el.selSourceType.value;
     nextCfg.camera.usb_index = Number(el.selUsbIndex.value || 0);
@@ -950,6 +1202,16 @@
     nextCfg.camera.rtsp_url = el.inpRtspUrl.value.trim();
     nextCfg.camera.simulator_layout = el.selSimLayout.value;
     nextCfg.camera.simulator_density = el.selSimDensity.value;
+    nextCfg.camera.simulator_pitch_deg = nextPitch;
+    nextCfg.camera.simulator_yaw_deg = nextYaw;
+
+    nextCfg.perspective = nextCfg.perspective || {};
+    nextCfg.perspective.enabled = el.chkPerspEnabled ? el.chkPerspEnabled.checked : true;
+    nextCfg.perspective.camera_pitch_deg = nextPitch;
+    nextCfg.perspective.camera_yaw_deg = nextYaw;
+    nextCfg.perspective.ground_anchor_y = Number(el.inpGroundAnchor ? el.inpGroundAnchor.value : 0.86);
+    nextCfg.perspective.far_zone_boost = el.chkFarBoost ? el.chkFarBoost.checked : true;
+    nextCfg.perspective.show_ground_grid = el.chkShowGrid ? el.chkShowGrid.checked : true;
 
     nextCfg.inference.preset = el.selDetectorPreset.value;
     nextCfg.inference.conf_threshold = Number(el.inpConfThresh.value);
@@ -959,13 +1221,25 @@
     nextCfg.roi.enabled = el.chkRoiAuto.checked;
     nextCfg.roi.auto_from_gates = el.chkRoiAuto.checked;
 
+    // 시뮬레이터 모드에서 부각·방위각 또는 레이아웃 변경 시 정지선 게이트도 원근 각도에 맞춰 동기화
+    const angleChanged = Math.abs(prevPitch - nextPitch) >= 0.5 || Math.abs(prevYaw - nextYaw) >= 0.5;
+    const simLayoutChanged =
+      nextCfg.camera.source_type === "simulator" &&
+      nextCfg.intersection_mode !== nextCfg.camera.simulator_layout;
+
     try {
-      const res = await fetchJson("/api/config", {
+      let res = await fetchJson("/api/config", {
         method: "PUT",
         body: JSON.stringify(nextCfg),
       });
+      if (nextCfg.camera.source_type === "simulator" && (angleChanged || simLayoutChanged)) {
+        res = await fetchJson(`/api/preset/${nextCfg.camera.simulator_layout}`, {
+          method: "POST",
+          body: JSON.stringify({ camera_pitch_deg: nextPitch, camera_yaw_deg: nextYaw }),
+        });
+      }
       applyConfigToState(res.config);
-      showToast("카메라 및 원거리 검출 설정이 적용되었습니다.");
+      showToast("경사 카메라 원근 보정 및 검출 설정이 즉시 적용되었습니다.");
     } catch (err) {
       showToast(`설정 적용 실패: ${err.message}`);
     }

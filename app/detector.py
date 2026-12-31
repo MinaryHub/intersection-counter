@@ -65,16 +65,19 @@ def compute_effective_roi(
 
 
 def _nms_numpy(
-    boxes: np.ndarray, scores: np.ndarray, iou_threshold: float
+    boxes: np.ndarray,
+    scores: np.ndarray,
+    iou_threshold: float,
+    iomin_threshold: float = 0.82,
 ) -> list[int]:
-    """순수 NumPy 기반 고속 Non-Maximum Suppression (x1, y1, x2, y2)."""
+    """순수 NumPy 기반 고속 NMS (멀티스케일 원거리 타일 경계 중복 제거를 위한 IoMin 포함)."""
     if len(boxes) == 0:
         return []
     x1 = boxes[:, 0]
     y1 = boxes[:, 1]
     x2 = boxes[:, 2]
     y2 = boxes[:, 3]
-    areas = np.maximum(0.0, x2 - x1) * np.maximum(0.0, y2 - y1)
+    areas = np.maximum(1.0, x2 - x1) * np.maximum(1.0, y2 - y1)
     order = scores.argsort()[::-1]
 
     keep: list[int] = []
@@ -94,12 +97,13 @@ def _nms_numpy(
         inter = w * h
         union = areas[i] + areas[rest] - inter + 1e-6
         iou = inter / union
-        order = rest[iou <= iou_threshold]
+        iomin = inter / np.minimum(areas[i], areas[rest])
+        order = rest[(iou <= iou_threshold) & (iomin <= iomin_threshold)]
     return keep
 
 
 class VehicleONNXDetector:
-    """YOLOv8 ONNX 기반 CPU 최적화 4종 차량 검출기."""
+    """비스듬히 내려다보는 경사 조망(Oblique View) 최적화 YOLOv8 ONNX 4종 차량 검출기."""
 
     def __init__(self, models_dir: str | Path) -> None:
         self.models_dir = Path(models_dir)
@@ -204,7 +208,7 @@ class VehicleONNXDetector:
         x2 = np.clip((cx + bw * 0.5 - dw) / scale, 0.0, float(pw))
         y2 = np.clip((cy + bh * 0.5 - dh) / scale, 0.0, float(ph))
 
-        valid = ((x2 - x1) >= 5.0) & ((y2 - y1) >= 5.0)
+        valid = ((x2 - x1) >= 4.5) & ((y2 - y1) >= 4.5)
         boxes = np.stack([x1[valid], y1[valid], x2[valid], y2[valid]], axis=1).astype(np.float32)
         return boxes, f_scores[valid].astype(np.float32), f_coco[valid]
 
@@ -215,8 +219,10 @@ class VehicleONNXDetector:
         roi_norm: tuple[float, float, float, float],
         min_conf: float = 0.12,
         iou_threshold: float = 0.45,
+        far_zone_boost: bool = True,
+        homography: object | None = None,
     ) -> list[tuple[float, float, float, float, float, VehicleClassKey]]:
-        """원본 프레임에서 ROI 크롭(및 선택적 2-타일 분할) ONNX 검출을 수행하고 전체 픽셀 좌표로 반환한다."""
+        """경사 조망 프레임에서 ROI 크롭 + 원거리 상단 집중 줌(Far-Zone Boost) 추론을 수행한다."""
         fh, fw = frame_bgr.shape[:2]
         rx1 = int(round(roi_norm[0] * fw))
         ry1 = int(round(roi_norm[1] * fh))
@@ -237,36 +243,44 @@ class VehicleONNXDetector:
         all_scores: list[np.ndarray] = []
         all_coco: list[np.ndarray] = []
 
+        tiles: list[tuple[int, int, int, int]] = []
         if preset == "accurate_960" and max(rw, rh) >= 480:
-            # 2-타일 오버랩 분할(SAHI-lite): 원거리 초소형 차량 해상도 보존
+            # 2-타일 오버랩 분할 + 비스듬한 뷰 원거리 상단 집중 타일
             if rw >= rh:
                 mid = rw // 2
                 ov = int(rw * 0.12)
-                tiles = [
-                    (0, 0, min(rw, mid + ov), rh),
-                    (max(0, mid - ov), 0, rw, rh),
-                ]
+                tiles.extend(
+                    [
+                        (0, 0, min(rw, mid + ov), rh),
+                        (max(0, mid - ov), 0, rw, rh),
+                    ]
+                )
             else:
                 mid = rh // 2
                 ov = int(rh * 0.12)
-                tiles = [
-                    (0, 0, rw, min(rh, mid + ov)),
-                    (0, max(0, mid - ov), rw, rh),
-                ]
-            for tx1, ty1, tx2, ty2 in tiles:
-                sub = roi_patch[ty1:ty2, tx1:tx2]
-                b, s, c = self._infer_patch(sess, sub, min_conf)
-                if len(b) > 0:
-                    b[:, [0, 2]] += float(rx1 + tx1)
-                    b[:, [1, 3]] += float(ry1 + ty1)
-                    all_boxes.append(b)
-                    all_scores.append(s)
-                    all_coco.append(c)
+                tiles.extend(
+                    [
+                        (0, 0, rw, min(rh, mid + ov)),
+                        (0, max(0, mid - ov), rw, rh),
+                    ]
+                )
+            if far_zone_boost and rh >= 320:
+                tiles.append((int(rw * 0.15), 0, int(rw * 0.85), int(rh * 0.52)))
         else:
-            b, s, c = self._infer_patch(sess, roi_patch, min_conf)
+            # 전체 ROI 패스 (근거리·중거리 대형 버스/트럭이 타일 경계에서 잘리지 않도록 보존)
+            tiles.append((0, 0, rw, rh))
+            # 비스듬히 내려다보는 뷰에서 작게 수렴하는 상단 원거리 진입로 고해상도 크롭 추가
+            if far_zone_boost and preset != "fast_640" and rh >= 320 and rw >= 400:
+                tiles.append((int(rw * 0.14), 0, int(rw * 0.86), int(rh * 0.52)))
+
+        for tx1, ty1, tx2, ty2 in tiles:
+            if (tx2 - tx1) < 64 or (ty2 - ty1) < 64:
+                continue
+            sub = roi_patch[ty1:ty2, tx1:tx2]
+            b, s, c = self._infer_patch(sess, sub, min_conf)
             if len(b) > 0:
-                b[:, [0, 2]] += float(rx1)
-                b[:, [1, 3]] += float(ry1)
+                b[:, [0, 2]] += float(rx1 + tx1)
+                b[:, [1, 3]] += float(ry1 + ty1)
                 all_boxes.append(b)
                 all_scores.append(s)
                 all_coco.append(c)
@@ -278,12 +292,22 @@ class VehicleONNXDetector:
         merged_scores = np.concatenate(all_scores, axis=0)
         merged_coco = np.concatenate(all_coco, axis=0)
 
-        # 동일 차량에 대한 중복 박스 제거 (원거리 차종 혼동 방지를 위해 Agnostic NMS 적용)
+        # 동일 차량 멀티스케일 중복 박스 제거 (IoU + IoMin Agnostic NMS)
         keep = _nms_numpy(merged_boxes, merged_scores, iou_threshold)
+        persp_on = bool(getattr(homography, "enabled", False))
+        inv_fh = 1.0 / max(1.0, float(fh))
+
         results: list[tuple[float, float, float, float, float, VehicleClassKey]] = []
         for i in keep:
-            vkey = COCO_TO_VEHICLE.get(int(merged_coco[i]), "car")
             bx = merged_boxes[i]
+            bw = float(bx[2] - bx[0])
+            bh = float(bx[3] - bx[1])
+            # 경사 원근 깊이 필터: 근거리 하단(ny > 0.82)의 초미세 노이즈 반점 제거, 원거리 상단 소형 차량은 보존
+            if persp_on:
+                foot_ny = float(bx[3]) * inv_fh
+                if foot_ny > 0.82 and (bw < 8.5 or bh < 8.5):
+                    continue
+            vkey = COCO_TO_VEHICLE.get(int(merged_coco[i]), "car")
             results.append(
                 (
                     float(bx[0]),

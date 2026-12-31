@@ -114,6 +114,8 @@ class ResilientVideoCapture:
             height=config.height,
             layout=config.simulator_layout,
             density=config.simulator_density,
+            pitch_deg=config.simulator_pitch_deg,
+            yaw_deg=config.simulator_yaw_deg,
         )
         self._force_reopen = threading.Event()
 
@@ -147,6 +149,10 @@ class ResilientVideoCapture:
             self._simulator.configure(
                 layout=new_cfg.simulator_layout,
                 density=new_cfg.simulator_density,
+                pitch_deg=new_cfg.simulator_pitch_deg,
+                yaw_deg=new_cfg.simulator_yaw_deg,
+                width=new_cfg.width,
+                height=new_cfg.height,
             )
             if need_reopen:
                 self._force_reopen.set()
@@ -239,7 +245,9 @@ class ResilientVideoCapture:
                 frame, sim_dets = self._simulator.step()
                 h, w = frame.shape[:2]
                 self.connected = True
-                self.status_message = f"시뮬레이터 정상 구동 중 ({cfg.simulator_layout.upper()})"
+                self.status_message = (
+                    f"3D 경사 조망 시뮬레이터 ({cfg.simulator_layout.upper()} · 부각 {cfg.simulator_pitch_deg:.0f}°)"
+                )
                 self.active_resolution = (w, h)
                 self._publish_frame(frame, sim_dets)
 

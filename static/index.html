@@ -66,18 +66,19 @@
             <span class="res-meta mono" id="video-meta-text">1280×720 · 추적 0대 · 교차로 내부 0대</span>
           </div>
           <div class="toolbar-right">
-            <button type="button" class="btn btn-chip" id="btn-preset-4way" title="북·동·남·서 4개 진입/진출 게이트 자동 배치">사거리(4지) 기본 배치</button>
-            <button type="button" class="btn btn-chip" id="btn-preset-3way" title="T자형 서·동·남 3개 진입/진출 게이트 자동 배치">삼거리(3지) 기본 배치</button>
-            <button type="button" class="btn btn-accent-outline" id="btn-toggle-edit">게이트·ROI 편집</button>
+            <button type="button" class="btn btn-chip" id="btn-preset-4way" title="비스듬히 내려다보는 카메라 각도에 맞춘 사거리 원근 게이트 자동 배치">사거리(4지) 원근 배치</button>
+            <button type="button" class="btn btn-chip" id="btn-preset-3way" title="비스듬히 내려다보는 카메라 각도에 맞춘 삼거리 원근 게이트 자동 배치">삼거리(3지) 원근 배치</button>
+            <button type="button" class="btn btn-accent-outline" id="btn-toggle-edit">게이트·원근 편집</button>
           </div>
         </div>
 
         <!-- 편집 모드 전용 안내 바 -->
         <div class="edit-banner hidden" id="edit-mode-banner">
           <div class="edit-banner-text">
-            <strong>편집 모드 활성화:</strong> 영상 위 각 도로의 게이트 양 끝점(원형 핸들)을 마우스로 드래그해 도로 폭에 맞추세요. 화살표는 교차로 진입 방향을 뜻합니다.
+            <strong>원근·게이트 편집:</strong> 도로 정지선 게이트(원형 핸들)와 교차로 4모서리 원근 지면 기준점(청록 마름모 P1~P4)을 드래그해 비스듬한 카메라 각도에 맞추세요.
           </div>
           <div class="edit-banner-controls">
+            <button type="button" class="btn btn-chip" id="btn-reset-quad" title="카메라 부각·방위각 기준으로 4점 원근 사각형 자동 정렬">원근 기준점 자동 맞춤</button>
             <button type="button" class="btn btn-chip" id="btn-add-gate">+ 도로 게이트 추가</button>
             <button type="button" class="btn btn-primary btn-sm" id="btn-save-gates">위치 저장 적용</button>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-gates">취소</button>
@@ -303,12 +304,60 @@
 
             <hr class="divider" />
 
+            <!-- 비스듬히 내려다보는 경사 카메라(Oblique View) 원근·접지점 보정 -->
+            <div class="persp-subbox" aria-label="경사 카메라 원근 호모그래피 보정">
+              <div class="persp-head">
+                <strong style="font-size:12.5px;color:#f1f5f9">경사 조망(비스듬히 내려다보는 뷰) 원근 보정</strong>
+                <span class="persp-badge mono" id="lbl-persp-summary">부각 32° · 방위각 -8°</span>
+              </div>
+
+              <div class="angle-chip-row" role="group" aria-label="카메라 조망 각도 빠른 프리셋">
+                <button type="button" class="angle-chip" data-pitch="32" data-yaw="-8">표준 고지대 (32°·-8°)</button>
+                <button type="button" class="angle-chip" data-pitch="30" data-yaw="-24">좌측 대각선 (30°·-24°)</button>
+                <button type="button" class="angle-chip" data-pitch="30" data-yaw="24">우측 대각선 (30°·+24°)</button>
+                <button type="button" class="angle-chip" data-pitch="22" data-yaw="-6">낮은 원거리 (22°·-6°)</button>
+              </div>
+
+              <div class="field-row">
+                <div class="field-group">
+                  <label for="inp-cam-pitch">내려다보는 부각 (Pitch: <span id="lbl-pitch-val" class="mono">32°</span>)</label>
+                  <input type="range" id="inp-cam-pitch" min="16" max="68" step="1" value="32" />
+                </div>
+                <div class="field-group">
+                  <label for="inp-cam-yaw">대각선 방위각 (Yaw: <span id="lbl-yaw-val" class="mono">-8°</span>)</label>
+                  <input type="range" id="inp-cam-yaw" min="-50" max="50" step="1" value="-8" />
+                </div>
+              </div>
+
+              <div class="field-group">
+                <label for="inp-ground-anchor">차량 하단 타이어 접지점 비율 (<span id="lbl-anchor-val" class="mono">0.86</span> · 대형버스 3D 높이 시차 제거)</label>
+                <input type="range" id="inp-ground-anchor" min="0.68" max="0.95" step="0.01" value="0.86" />
+              </div>
+
+              <div class="field-group">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="chk-persp-enabled" checked />
+                  <span>4점 호모그래피 지면 원근 보정 활성화 (경사·대각선 촬영 왜곡 제거 후 진입/진출·회전각 판정)</span>
+                </label>
+                <label class="checkbox-label">
+                  <input type="checkbox" id="chk-far-boost" checked />
+                  <span>원거리 상단 진입로 고해상도 집중 검출 (비스듬한 뷰 상단에 작게 수렴하는 차량 2배 정밀 검출)</span>
+                </label>
+                <label class="checkbox-label">
+                  <input type="checkbox" id="chk-show-grid" checked />
+                  <span>실시간 영상 위에 3D 원근 지면 보정 격자(Perspective Ground Grid) 표시</span>
+                </label>
+              </div>
+            </div>
+
+            <hr class="divider" />
+
             <div class="field-group">
               <label for="sel-detector-preset">노트북/미니PC CPU 원거리 검출 모드</label>
               <select id="sel-detector-preset">
                 <option value="fast_640">고속·저발열 (YOLOv8n + 교차로 ROI 집중 크롭 · 수 일 연속 권장)</option>
-                <option value="balanced_800">균형·차종정밀 (YOLOv8s + 교차로 ROI 집중 크롭)</option>
-                <option value="accurate_960">초원거리 2분할 (YOLOv8n + 2-Tile 오버랩 분할 검출)</option>
+                <option value="balanced_800">균형·차종정밀 (YOLOv8s + 원거리 상단 집중 줌)</option>
+                <option value="accurate_960">초원거리 다중타일 (YOLOv8n + 2-Tile + 원거리 상단 집중 줌)</option>
               </select>
             </div>
 
@@ -334,7 +383,7 @@
               </label>
               <label class="checkbox-label">
                 <input type="checkbox" id="chk-entry-infer" checked />
-                <span>원거리 가림 보정 활성화 (진입 시 대형차에 가려진 차량도 진출 시 초기 궤적으로 진입 방향 추정)</span>
+                <span>원거리 가림 보정 활성화 (진입 시 대형차에 가려진 차량도 진출 시 보정 지면 궤적으로 진입 방향 추정)</span>
               </label>
             </div>
 
