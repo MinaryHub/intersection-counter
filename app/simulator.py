@@ -614,10 +614,17 @@ class IntersectionSimulator:
 
         return pts_px
 
-    def step(self) -> tuple[np.ndarray, list[tuple[float, float, float, float, float, VehicleClassKey]]]:
+    def step(
+        self,
+        dt_override: float | None = None,
+    ) -> tuple[np.ndarray, list[tuple[float, float, float, float, float, VehicleClassKey]]]:
         """3D 시뮬레이션을 한 프레임 진행하고 (경사 원근 BGR 프레임, 3D 실루엣 기반 2D 관측 박스)를 반환한다."""
         now = time.monotonic()
-        dt = min(0.1, max(0.005, now - self._last_ts))
+        dt = (
+            float(dt_override)
+            if dt_override is not None
+            else min(0.1, max(0.005, now - self._last_ts))
+        )
         self._last_ts = now
         self._sim_clock += dt
 

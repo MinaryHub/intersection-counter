@@ -287,15 +287,14 @@ def test_3d_oblique_simulator_perspective_scale_and_counting() -> None:
     counter = IntersectionCounter(cfg)
     tracker = ByteTracker(min_hits=2, ground_anchor_y=cfg.perspective.ground_anchor_y, homography=counter.homography)
 
-    # 고정 dt(0.08초)로 140스텝 고속 전진 시뮬레이션 수행
+    # 고정 dt_override=0.09초로 180스텝(16.2초 분량) 결정론적 전진 시뮬레이션 수행
     total_events = 0
     far_heights: list[float] = []
     near_heights: list[float] = []
     sim_ts = 1_720_000_000.0
-    for _ in range(140):
-        sim._last_ts -= 0.08
-        sim_ts += 0.08
-        frame, dets = sim.step()
+    for _ in range(180):
+        sim_ts += 0.09
+        frame, dets = sim.step(dt_override=0.09)
         assert frame.shape == (720, 1280, 3)
         for x1, y1, x2, y2, _, vcls in dets:
             if vcls == "car":
@@ -307,8 +306,8 @@ def test_3d_oblique_simulator_perspective_scale_and_counting() -> None:
         evs = counter.process_tracks(confirmed, tracker.all_known_ids, 1280, 720, sim_ts)
         total_events += len(evs)
 
-    assert total_events >= 3
-    if far_heights and near_heights:
-        # 비스듬한 원근 투영에 의해 근거리 승용차 픽셀 높이가 원거리 승용차보다 뚜렷하게 커야 함
-        assert float(np.mean(near_heights)) > float(np.mean(far_heights)) * 1.35
+    assert total_events >= 4
+    assert far_heights and near_heights
+    # 비스듬한 원근 투영에 의해 근거리 승용차 픽셀 높이가 원거리 승용차보다 뚜렷하게 커야 함
+    assert float(np.mean(near_heights)) > float(np.mean(far_heights)) * 1.35
 
