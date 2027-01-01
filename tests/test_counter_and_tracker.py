@@ -311,3 +311,54 @@ def test_3d_oblique_simulator_perspective_scale_and_counting() -> None:
     # 비스듬한 원근 투영에 의해 근거리 승용차 픽셀 높이가 원거리 승용차보다 뚜렷하게 커야 함
     assert float(np.mean(near_heights)) > float(np.mean(far_heights)) * 1.35
 
+
+def test_2way_bidirectional_straight_road_oblique_counting() -> None:
+    """양방향 교행 일직선 도로(2way) 모드에서 2개 게이트 직진/유턴 분류 및 양방향 동시 통과 카운팅 검증."""
+    from app.models import PerspectiveConfig, default_perspective_quad
+    from app.simulator import IntersectionSimulator
+
+    pitch, yaw = 30.0, -14.0
+    gates = default_gates_for_mode("2way", pitch_deg=pitch, yaw_deg=yaw)
+    assert len(gates) == 2
+    assert {g.id for g in gates} == {"W", "E"}
+
+    cfg = SystemConfig(
+        intersection_mode="2way",
+        gates=gates,
+        perspective=PerspectiveConfig(
+            camera_pitch_deg=pitch,
+            camera_yaw_deg=yaw,
+            quad=default_perspective_quad(pitch, yaw),
+        ),
+    )
+    counter = IntersectionCounter(cfg)
+    assert counter.classify_movement("W", "E") == "straight"
+    assert counter.classify_movement("E", "W") == "straight"
+    assert counter.classify_movement("W", "W") == "uturn"
+    assert counter.classify_movement("E", "E") == "uturn"
+
+    # 2-게이트 좁은 세로 스팬에서도 유효 ROI가 최소 0.22 이상으로 확장되는지 검증
+    roi = compute_effective_roi(ROIConfig(enabled=True, auto_from_gates=True, padding=0.10), gates)
+    assert (roi[2] - roi[0]) >= 0.22
+    assert (roi[3] - roi[1]) >= 0.22
+
+    # 3D 경사 조망 양방향 직선 도로 시뮬레이터에서 동향(W->E) 및 서향(E->W) 양방향 통과 검증
+    sim = IntersectionSimulator(width=1280, height=720, layout="2way", density="high", pitch_deg=pitch, yaw_deg=yaw)
+    tracker = ByteTracker(min_hits=2, ground_anchor_y=cfg.perspective.ground_anchor_y, homography=counter.homography)
+
+    events = []
+    sim_ts = 1_730_000_000.0
+    for _ in range(180):
+        sim_ts += 0.09
+        frame, dets = sim.step(dt_override=0.09)
+        assert frame.shape == (720, 1280, 3)
+        confirmed = tracker.update(dets, timestamp=sim_ts, frame_w=1280, frame_h=720)
+        events.extend(counter.process_tracks(confirmed, tracker.all_known_ids, 1280, 720, sim_ts))
+
+    we_events = [e for e in events if e.entry_gate_id == "W" and e.exit_gate_id == "E"]
+    ew_events = [e for e in events if e.entry_gate_id == "E" and e.exit_gate_id == "W"]
+    assert len(we_events) >= 2
+    assert len(ew_events) >= 2
+    assert all(e.movement_type == "straight" for e in we_events + ew_events)
+
+

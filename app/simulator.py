@@ -96,7 +96,7 @@ class IntersectionSimulator:
         self,
         width: int = 1280,
         height: int = 720,
-        layout: Literal["4way", "3way"] = "4way",
+        layout: Literal["4way", "3way", "2way"] = "4way",
         density: Literal["low", "normal", "high"] = "normal",
         pitch_deg: float = 32.0,
         yaw_deg: float = -8.0,
@@ -104,7 +104,7 @@ class IntersectionSimulator:
     ) -> None:
         self.width = width
         self.height = height
-        self.layout: Literal["4way", "3way"] = layout
+        self.layout: Literal["4way", "3way", "2way"] = layout
         self.density: Literal["low", "normal", "high"] = density
         self.pitch_deg = float(pitch_deg)
         self.yaw_deg = float(yaw_deg)
@@ -126,7 +126,7 @@ class IntersectionSimulator:
 
     def configure(
         self,
-        layout: Literal["4way", "3way"] | None = None,
+        layout: Literal["4way", "3way", "2way"] | None = None,
         density: Literal["low", "normal", "high"] | None = None,
         pitch_deg: float | None = None,
         yaw_deg: float | None = None,
@@ -277,12 +277,13 @@ class IntersectionSimulator:
             sw_color,
             outline=curb_line,
         )
-        self._fill_3d_poly(
-            bg,
-            [(-sw, -near_ext, 0.0), (sw, -near_ext, 0.0), (sw, sw, 0.0), (-sw, sw, 0.0)],
-            sw_color,
-            outline=curb_line,
-        )
+        if self.layout in ("4way", "3way"):
+            self._fill_3d_poly(
+                bg,
+                [(-sw, -near_ext, 0.0), (sw, -near_ext, 0.0), (sw, sw, 0.0), (-sw, sw, 0.0)],
+                sw_color,
+                outline=curb_line,
+            )
         if self.layout == "4way":
             self._fill_3d_poly(
                 bg,
@@ -297,11 +298,12 @@ class IntersectionSimulator:
             [(-far_ext, -rw, 0.01), (far_ext, -rw, 0.01), (far_ext, rw, 0.01), (-far_ext, rw, 0.01)],
             asphalt,
         )
-        self._fill_3d_poly(
-            bg,
-            [(-rw, -near_ext, 0.01), (rw, -near_ext, 0.01), (rw, rw, 0.01), (-rw, rw, 0.01)],
-            asphalt,
-        )
+        if self.layout in ("4way", "3way"):
+            self._fill_3d_poly(
+                bg,
+                [(-rw, -near_ext, 0.01), (rw, -near_ext, 0.01), (rw, rw, 0.01), (-rw, rw, 0.01)],
+                asphalt,
+            )
         if self.layout == "4way":
             self._fill_3d_poly(
                 bg,
@@ -317,6 +319,13 @@ class IntersectionSimulator:
                 (14.5, 14.5, 65.0, 68.0, 2.8),     # 북동 원거리 블록
                 (-65.0, -52.0, -15.5, -15.5, 1.6), # 남서 근거리 블록
                 (15.5, -52.0, 65.0, -15.5, 1.6),   # 남동 근거리 블록
+            ]
+        elif self.layout == "2way":
+            blocks = [
+                (-65.0, 14.5, -4.0, 56.0, 2.5),    # 직선 도로 북서 연도 건물 블록
+                (4.0, 14.5, 65.0, 56.0, 2.7),      # 직선 도로 북동 연도 건물 블록
+                (-65.0, -52.0, -4.0, -14.8, 1.5),  # 직선 도로 남서 연도 건물 블록
+                (4.0, -52.0, 65.0, -14.8, 1.5),    # 직선 도로 남동 연도 건물 블록
             ]
         else:
             blocks = [
@@ -338,76 +347,101 @@ class IntersectionSimulator:
         for bx1, by1, bx2, by2, bz in blocks_sorted:
             self._draw_3d_prism(bg, bx1, by1, bx2, by2, bz, b_col)
 
-        # 4) 황색 중앙선, 차선 점선, 원근 횡단보도, 정지선
+        # 4) 황색 중앙선, 차선 점선, 원근 횡단보도/측정 가이드선, 정지선
         yellow = (46, 178, 234)
         white = (192, 198, 204)
         stripe_col = (176, 182, 188)
         lane_mid = rw * 0.5  # 4.3m
 
-        # 서측 도로 (-far_ext .. -stop_r)
-        for dy_c in (-0.18, 0.18):
-            self._draw_3d_line(bg, (-far_ext, dy_c, 0.02), (-stop_r, dy_c, 0.02), yellow, 2)
-        self._draw_3d_dashed_ground_line(bg, (-far_ext, -lane_mid), (-stop_r, -lane_mid), white)
-        self._draw_3d_dashed_ground_line(bg, (-far_ext, lane_mid), (-stop_r, lane_mid), white)
-        self._draw_3d_line(bg, (-stop_r, -rw, 0.02), (-stop_r, 0.0, 0.02), white, 3)
+        if self.layout == "2way":
+            # 양방향 교행 일직선 도로: 끊김 없는 연속 황색 중앙복선 및 양방향 점선 차선
+            for dy_c in (-0.18, 0.18):
+                self._draw_3d_line(bg, (-far_ext, dy_c, 0.02), (far_ext, dy_c, 0.02), yellow, 2)
+            self._draw_3d_dashed_ground_line(bg, (-far_ext, -lane_mid), (far_ext, -lane_mid), white)
+            self._draw_3d_dashed_ground_line(bg, (-far_ext, lane_mid), (far_ext, lane_mid), white)
+            # 게이트 계측 기준점 횡단 보조 가이드선 (교차로 횡단보도 없음)
+            guide_col = (135, 145, 155)
+            self._draw_3d_line(bg, (-stop_r, -rw, 0.02), (-stop_r, rw, 0.02), guide_col, 1)
+            self._draw_3d_line(bg, (stop_r, -rw, 0.02), (stop_r, rw, 0.02), guide_col, 1)
+        else:
+            # 서측 도로 (-far_ext .. -stop_r)
+            for dy_c in (-0.18, 0.18):
+                self._draw_3d_line(bg, (-far_ext, dy_c, 0.02), (-stop_r, dy_c, 0.02), yellow, 2)
+            self._draw_3d_dashed_ground_line(bg, (-far_ext, -lane_mid), (-stop_r, -lane_mid), white)
+            self._draw_3d_dashed_ground_line(bg, (-far_ext, lane_mid), (-stop_r, lane_mid), white)
+            self._draw_3d_line(bg, (-stop_r, -rw, 0.02), (-stop_r, 0.0, 0.02), white, 3)
 
-        # 동측 도로 (stop_r .. far_ext)
-        for dy_c in (-0.18, 0.18):
-            self._draw_3d_line(bg, (stop_r, dy_c, 0.02), (far_ext, dy_c, 0.02), yellow, 2)
-        self._draw_3d_dashed_ground_line(bg, (stop_r, -lane_mid), (far_ext, -lane_mid), white)
-        self._draw_3d_dashed_ground_line(bg, (stop_r, lane_mid), (far_ext, lane_mid), white)
-        self._draw_3d_line(bg, (stop_r, 0.0, 0.02), (stop_r, rw, 0.02), white, 3)
+            # 동측 도로 (stop_r .. far_ext)
+            for dy_c in (-0.18, 0.18):
+                self._draw_3d_line(bg, (stop_r, dy_c, 0.02), (far_ext, dy_c, 0.02), yellow, 2)
+            self._draw_3d_dashed_ground_line(bg, (stop_r, -lane_mid), (far_ext, -lane_mid), white)
+            self._draw_3d_dashed_ground_line(bg, (stop_r, lane_mid), (far_ext, lane_mid), white)
+            self._draw_3d_line(bg, (stop_r, 0.0, 0.02), (stop_r, rw, 0.02), white, 3)
 
-        # 남측 도로 (-near_ext .. -stop_r)
-        for dx_c in (-0.18, 0.18):
-            self._draw_3d_line(bg, (dx_c, -near_ext, 0.02), (dx_c, -stop_r, 0.02), yellow, 2)
-        self._draw_3d_dashed_ground_line(bg, (-lane_mid, -near_ext), (-lane_mid, -stop_r), white)
-        self._draw_3d_dashed_ground_line(bg, (lane_mid, -near_ext), (lane_mid, -stop_r), white)
-        self._draw_3d_line(bg, (0.0, -stop_r, 0.02), (rw, -stop_r, 0.02), white, 3)
-
-        # 북측 도로 (stop_r .. far_ext) — 사거리 전용
-        if self.layout == "4way":
+            # 남측 도로 (-near_ext .. -stop_r)
             for dx_c in (-0.18, 0.18):
-                self._draw_3d_line(bg, (dx_c, stop_r, 0.02), (dx_c, far_ext, 0.02), yellow, 2)
-            self._draw_3d_dashed_ground_line(bg, (-lane_mid, stop_r), (-lane_mid, far_ext), white)
-            self._draw_3d_dashed_ground_line(bg, (lane_mid, stop_r), (lane_mid, far_ext), white)
-            self._draw_3d_line(bg, (-rw, stop_r, 0.02), (0.0, stop_r, 0.02), white, 2)
+                self._draw_3d_line(bg, (dx_c, -near_ext, 0.02), (dx_c, -stop_r, 0.02), yellow, 2)
+            self._draw_3d_dashed_ground_line(bg, (-lane_mid, -near_ext), (-lane_mid, -stop_r), white)
+            self._draw_3d_dashed_ground_line(bg, (lane_mid, -near_ext), (lane_mid, -stop_r), white)
+            self._draw_3d_line(bg, (0.0, -stop_r, 0.02), (rw, -stop_r, 0.02), white, 3)
 
-        # 3D 원근 횡단보도 줄무늬 (교차로 안쪽 11.0m ~ 14.3m 구간)
-        cw_in, cw_out = 11.0, 14.2
-        s = -rw + 0.9
-        while s <= rw - 1.4:
-            # 서측·동측 횡단보도
-            self._fill_3d_poly(
-                bg,
-                [(-cw_out, s, 0.02), (-cw_in, s, 0.02), (-cw_in, s + 0.85, 0.02), (-cw_out, s + 0.85, 0.02)],
-                stripe_col,
-            )
-            self._fill_3d_poly(
-                bg,
-                [(cw_in, s, 0.02), (cw_out, s, 0.02), (cw_out, s + 0.85, 0.02), (cw_in, s + 0.85, 0.02)],
-                stripe_col,
-            )
-            # 남측·북측 횡단보도
-            self._fill_3d_poly(
-                bg,
-                [(s, -cw_out, 0.02), (s + 0.85, -cw_out, 0.02), (s + 0.85, -cw_in, 0.02), (s, -cw_in, 0.02)],
-                stripe_col,
-            )
+            # 북측 도로 (stop_r .. far_ext) — 사거리 전용
             if self.layout == "4way":
+                for dx_c in (-0.18, 0.18):
+                    self._draw_3d_line(bg, (dx_c, stop_r, 0.02), (dx_c, far_ext, 0.02), yellow, 2)
+                self._draw_3d_dashed_ground_line(bg, (-lane_mid, stop_r), (-lane_mid, far_ext), white)
+                self._draw_3d_dashed_ground_line(bg, (lane_mid, stop_r), (lane_mid, far_ext), white)
+                self._draw_3d_line(bg, (-rw, stop_r, 0.02), (0.0, stop_r, 0.02), white, 2)
+
+            # 3D 원근 횡단보도 줄무늬 (교차로 안쪽 11.0m ~ 14.3m 구간)
+            cw_in, cw_out = 11.0, 14.2
+            s = -rw + 0.9
+            while s <= rw - 1.4:
+                # 서측·동측 횡단보도
                 self._fill_3d_poly(
                     bg,
-                    [(s, cw_in, 0.02), (s + 0.85, cw_in, 0.02), (s + 0.85, cw_out, 0.02), (s, cw_out, 0.02)],
+                    [(-cw_out, s, 0.02), (-cw_in, s, 0.02), (-cw_in, s + 0.85, 0.02), (-cw_out, s + 0.85, 0.02)],
                     stripe_col,
                 )
-            s += 1.75
+                self._fill_3d_poly(
+                    bg,
+                    [(cw_in, s, 0.02), (cw_out, s, 0.02), (cw_out, s + 0.85, 0.02), (cw_in, s + 0.85, 0.02)],
+                    stripe_col,
+                )
+                # 남측·북측 횡단보도
+                self._fill_3d_poly(
+                    bg,
+                    [(s, -cw_out, 0.02), (s + 0.85, -cw_out, 0.02), (s + 0.85, -cw_in, 0.02), (s, -cw_in, 0.02)],
+                    stripe_col,
+                )
+                if self.layout == "4way":
+                    self._fill_3d_poly(
+                        bg,
+                        [(s, cw_in, 0.02), (s + 0.85, cw_in, 0.02), (s + 0.85, cw_out, 0.02), (s, cw_out, 0.02)],
+                        stripe_col,
+                    )
+                s += 1.75
 
         # 5) 3D 가로등/신호 폴대 (수직 기둥 시차로 경사 뷰 깊이감 강화)
-        poles = [(-12.2, 12.2), (12.2, 12.2), (-12.2, -12.2), (12.2, -12.2)]
+        if self.layout == "2way":
+            poles = [
+                (-26.0, 12.2),
+                (0.0, 12.2),
+                (26.0, 12.2),
+                (-26.0, -12.2),
+                (0.0, -12.2),
+                (26.0, -12.2),
+            ]
+        else:
+            poles = [(-12.2, 12.2), (12.2, 12.2), (-12.2, -12.2), (12.2, -12.2)]
         for px_m, py_m in poles:
             self._draw_3d_line(bg, (px_m, py_m, 0.0), (px_m, py_m, 6.2), (130, 138, 146), 2)
-            arm_dx = 2.4 if px_m < 0 else -2.4
-            self._draw_3d_line(bg, (px_m, py_m, 6.0), (px_m + arm_dx, py_m, 6.0), (145, 154, 162), 2)
+            if self.layout == "2way":
+                arm_dy = -2.2 if py_m > 0 else 2.2
+                self._draw_3d_line(bg, (px_m, py_m, 6.0), (px_m, py_m + arm_dy, 6.0), (145, 154, 162), 2)
+            else:
+                arm_dx = 2.4 if px_m < 0 else -2.4
+                self._draw_3d_line(bg, (px_m, py_m, 6.0), (px_m + arm_dx, py_m, 6.0), (145, 154, 162), 2)
 
         self._bg_cache = bg
         self._bg_key = (w, h, self.layout, round(self.pitch_deg, 1), round(self.yaw_deg, 1))
@@ -473,21 +507,28 @@ class IntersectionSimulator:
         return pts, max(20.0, length_m)
 
     def _spawn_vehicle(self) -> None:
-        arms = ["N", "E", "S", "W"] if self.layout == "4way" else ["W", "E", "S"]
-        phase = int(self._sim_clock / 9.0) % 2
-        if self.layout == "4way":
-            active_origins = ["N", "S"] if phase == 0 else ["E", "W"]
-        else:
-            active_origins = ["W", "E"] if phase == 0 else ["S", "W", "E"]
-
-        origin = self._rng.choice(active_origins)
-        candidates = [a for a in arms if a != origin]
-        if self._rng.random() < 0.04:
-            dest = origin
-            lane_idx = 0
-        else:
-            dest = self._rng.choice(candidates)
+        if self.layout == "2way":
+            arms = ["W", "E"]
+            active_origins = ["W", "E"]
+            origin = self._rng.choice(active_origins)
+            dest = "E" if origin == "W" else "W"
             lane_idx = 0 if self._rng.random() < 0.5 else 1
+        else:
+            arms = ["N", "E", "S", "W"] if self.layout == "4way" else ["W", "E", "S"]
+            phase = int(self._sim_clock / 9.0) % 2
+            if self.layout == "4way":
+                active_origins = ["N", "S"] if phase == 0 else ["E", "W"]
+            else:
+                active_origins = ["W", "E"] if phase == 0 else ["S", "W", "E"]
+
+            origin = self._rng.choice(active_origins)
+            candidates = [a for a in arms if a != origin]
+            if self._rng.random() < 0.04:
+                dest = origin
+                lane_idx = 0
+            else:
+                dest = self._rng.choice(candidates)
+                lane_idx = 0 if self._rng.random() < 0.5 else 1
 
         pts, path_len_m = self._build_route_bezier_3d(origin, dest, lane_idx)
         sx, sy = pts[0]

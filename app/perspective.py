@@ -136,11 +136,11 @@ class PinholeObliqueCamera:
 
     def default_gates_raw(
         self,
-        mode: Literal["4way", "3way", "custom"],
+        mode: Literal["4way", "3way", "2way", "custom"],
         r_m: float = STOP_LINE_DIST_M,
         w_m: float = ROAD_HALF_WIDTH_M,
     ) -> list[dict[str, Any]]:
-        """비스듬한 카메라 원근 투영 정지선에 정확히 일치하는 3거리/4거리 기본 게이트 좌표 생성."""
+        """비스듬한 카메라 원근 투영 정지선에 정확히 일치하는 양방향 직선·삼거리·사거리 기본 게이트 좌표 생성."""
 
         def _clamped(pt: tuple[float, float]) -> list[float]:
             return [round(max(0.03, min(0.97, pt[0])), 4), round(max(0.03, min(0.97, pt[1])), 4)]
@@ -149,6 +149,13 @@ class PinholeObliqueCamera:
         w_p2 = _clamped(self.project_point(-r_m, -w_m, 0.0))
         e_p1 = _clamped(self.project_point(r_m, w_m, 0.0))
         e_p2 = _clamped(self.project_point(r_m, -w_m, 0.0))
+
+        if mode == "2way":
+            return [
+                {"id": "W", "name": "서측 방향", "p1": w_p1, "p2": w_p2, "color": "#38bdf8", "enabled": True},
+                {"id": "E", "name": "동측 방향", "p1": e_p1, "p2": e_p2, "color": "#fbbf24", "enabled": True},
+            ]
+
         s_p1 = _clamped(self.project_point(-w_m, -r_m, 0.0))
         s_p2 = _clamped(self.project_point(w_m, -r_m, 0.0))
 

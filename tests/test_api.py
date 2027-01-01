@@ -73,13 +73,22 @@ def test_api_end_to_end_flow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         assert r_snap.headers["content-type"] == "image/jpeg"
         assert len(r_snap.content) > 2000
 
-        # 6) 비스듬한 대각선 각도(부각 28°, 방위각 -22°) 삼거리(3지) 프리셋 전환 후 사거리(4지) 복귀 검증
+        # 6) 비스듬한 대각선 각도 삼거리(3지) · 양방향 직선(2way) 프리셋 전환 후 사거리(4지) 복귀 검증
         r_3w = client.post("/api/preset/3way", json={"camera_pitch_deg": 28.0, "camera_yaw_deg": -22.0})
         assert r_3w.status_code == 200
         cfg_3w = r_3w.json()["config"]
         assert len(cfg_3w["gates"]) == 3
         assert cfg_3w["perspective"]["camera_pitch_deg"] == 28.0
         assert cfg_3w["perspective"]["camera_yaw_deg"] == -22.0
+
+        r_2w = client.post("/api/preset/2way", json={"camera_pitch_deg": 30.0, "camera_yaw_deg": -12.0})
+        assert r_2w.status_code == 200
+        cfg_2w = r_2w.json()["config"]
+        assert len(cfg_2w["gates"]) == 2
+        assert cfg_2w["intersection_mode"] == "2way"
+        assert cfg_2w["camera"]["simulator_layout"] == "2way"
+        assert cfg_2w["perspective"]["camera_pitch_deg"] == 30.0
+        assert cfg_2w["perspective"]["camera_yaw_deg"] == -12.0
 
         r_4w = client.post("/api/preset/4way", json={"camera_pitch_deg": 32.0, "camera_yaw_deg": -8.0})
         assert r_4w.status_code == 200

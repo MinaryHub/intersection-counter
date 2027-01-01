@@ -7,7 +7,7 @@ from typing import Any, Literal
 
 VehicleClassKey = Literal["car", "bus", "truck", "motorcycle"]
 MovementKey = Literal["straight", "left", "right", "uturn"]
-IntersectionMode = Literal["4way", "3way", "custom"]
+IntersectionMode = Literal["4way", "3way", "2way", "custom"]
 SourceType = Literal["simulator", "usb", "file", "rtsp"]
 DetectorPreset = Literal["fast_640", "balanced_800", "accurate_960"]
 
@@ -157,7 +157,7 @@ class CameraSourceConfig:
     height: int = 720
     target_fps: int = 24
     use_mjpg: bool = True  # USB HDMI 캡처보드 고해상도 프레임 확보 필수 옵션
-    simulator_layout: Literal["4way", "3way"] = "4way"
+    simulator_layout: Literal["4way", "3way", "2way"] = "4way"
     simulator_density: Literal["low", "normal", "high"] = "normal"
     simulator_pitch_deg: float = 32.0
     simulator_yaw_deg: float = -8.0

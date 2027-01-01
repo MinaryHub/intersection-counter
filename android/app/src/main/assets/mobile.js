@@ -54,12 +54,24 @@
     ];
   }
 
+  function layoutLabel(layout) {
+    if (layout === "2way") return "양방향 직선";
+    if (layout === "3way") return "삼거리";
+    return "사거리";
+  }
+
   function presetGates(layout, pitchDeg = 32, yawDeg = -8) {
     const cam = makeObliqueCam(pitchDeg, yawDeg);
     const w1 = clampPt(cam.project(-STOP_R, ROAD_W, 0));
     const w2 = clampPt(cam.project(-STOP_R, -ROAD_W, 0));
     const e1 = clampPt(cam.project(STOP_R, ROAD_W, 0));
     const e2 = clampPt(cam.project(STOP_R, -ROAD_W, 0));
+    if (layout === "2way") {
+      return [
+        { id: "W", name: "서측 방향", p1: w1, p2: w2, color: "#38bdf8" },
+        { id: "E", name: "동측 방향", p1: e1, p2: e2, color: "#fbbf24" },
+      ];
+    }
     const s1 = clampPt(cam.project(-ROAD_W, -STOP_R, 0));
     const s2 = clampPt(cam.project(ROAD_W, -STOP_R, 0));
     if (layout === "3way") {
@@ -91,7 +103,7 @@
   }
 
   const state = {
-    appVersion: "1.3.0",
+    appVersion: "1.4.0",
     bangVersion: "0.8.104",
     mode: "simulator", // simulator | camera | remote
     layout: "4way",
@@ -146,7 +158,7 @@
     try {
       const info = JSON.parse(bridge.getEngineInfo());
       if (info.ok) {
-        state.appVersion = info.appVersion || "1.3.0";
+        state.appVersion = info.appVersion || "1.4.0";
         state.bangVersion = info.bangdbVersion || "0.8.104";
         $("lbl-app-ver").textContent = `v${state.appVersion}`;
         $("lbl-engine-info").textContent = `BangDB v${state.bangVersion} 시계열 내장 (${info.dbSizeMb}MB)`;
@@ -178,7 +190,7 @@
       $("inp-m-yaw").value = String(state.yawDeg);
       $("lbl-m-yaw").textContent = `${state.yawDeg > 0 ? "+" : ""}${state.yawDeg}°`;
     }
-    $("lbl-stage-status").textContent = `LIVE · ${state.layout === "3way" ? "삼거리" : "사거리"} 경사뷰(${state.pitchDeg}°)`;
+    $("lbl-stage-status").textContent = `LIVE · ${layoutLabel(state.layout)} 경사뷰(${state.pitchDeg}°)`;
     refreshSummaryFromBangDB();
   }
 
@@ -457,17 +469,23 @@
 
   function spawnSimVehicle() {
     if (state.simVehicles.length >= 12) return;
-    const arms = state.layout === "3way" ? ["W", "E", "S"] : ["N", "E", "S", "W"];
-    const origin = arms[Math.floor(Math.random() * arms.length)];
-    const others = arms.filter((a) => a !== origin);
-    const dest = Math.random() < 0.05 ? origin : others[Math.floor(Math.random() * others.length)];
+    let origin, dest;
+    if (state.layout === "2way") {
+      origin = Math.random() < 0.5 ? "W" : "E";
+      dest = origin === "W" ? "E" : "W";
+    } else {
+      const arms = state.layout === "3way" ? ["W", "E", "S"] : ["N", "E", "S", "W"];
+      origin = arms[Math.floor(Math.random() * arms.length)];
+      const others = arms.filter((a) => a !== origin);
+      dest = Math.random() < 0.05 ? origin : others[Math.floor(Math.random() * others.length)];
+    }
     const off = Math.random() < 0.5 ? 2.15 : 6.2;
 
     const starts = { N: [-off, 48], S: [off, -36], W: [-44, -off], E: [44, off] };
     const ends = { N: [off, 48], S: [-off, -36], W: [-44, off], E: [44, -off] };
     const p0 = starts[origin], p3 = ends[dest];
-    const p1 = [p0[0] * 0.28, p0[1] * 0.28];
-    const p2 = [p3[0] * 0.28, p3[1] * 0.28];
+    const p1 = state.layout === "2way" ? [p0[0] * 0.35, p0[1]] : [p0[0] * 0.28, p0[1] * 0.28];
+    const p2 = state.layout === "2way" ? [p3[0] * 0.35, p3[1]] : [p3[0] * 0.28, p3[1] * 0.28];
 
     for (const sv of state.simVehicles) {
       const [vx, vy] = bezier3D(sv.pts, sv.t);
@@ -707,23 +725,31 @@
 
     const sw = ROAD_W + 2.2;
     fillPoly3D(w, h, cam, [[-85, -sw, 0], [85, -sw, 0], [85, sw, 0], [-85, sw, 0]], "#474d54");
-    fillPoly3D(w, h, cam, [[-sw, -55, 0], [sw, -55, 0], [sw, sw, 0], [-sw, sw, 0]], "#474d54");
+    if (state.layout !== "2way") {
+      fillPoly3D(w, h, cam, [[-sw, -55, 0], [sw, -55, 0], [sw, sw, 0], [-sw, sw, 0]], "#474d54");
+    }
     if (state.layout === "4way") {
       fillPoly3D(w, h, cam, [[-sw, 0, 0], [sw, 0, 0], [sw, 85, 0], [-sw, 85, 0]], "#474d54");
     }
 
     fillPoly3D(w, h, cam, [[-85, -ROAD_W, 0], [85, -ROAD_W, 0], [85, ROAD_W, 0], [-85, ROAD_W, 0]], "#33373d");
-    fillPoly3D(w, h, cam, [[-ROAD_W, -55, 0], [ROAD_W, -55, 0], [ROAD_W, ROAD_W, 0], [-ROAD_W, ROAD_W, 0]], "#33373d");
+    if (state.layout !== "2way") {
+      fillPoly3D(w, h, cam, [[-ROAD_W, -55, 0], [ROAD_W, -55, 0], [ROAD_W, ROAD_W, 0], [-ROAD_W, ROAD_W, 0]], "#33373d");
+    }
     if (state.layout === "4way") {
       fillPoly3D(w, h, cam, [[-ROAD_W, 0, 0], [ROAD_W, 0, 0], [ROAD_W, 85, 0], [-ROAD_W, 85, 0]], "#33373d");
     }
 
     // 중앙선 및 정지선
-    line3D(w, h, cam, [-85, 0, 0.02], [-STOP_R, 0, 0.02], "#eab308", 1.6);
-    line3D(w, h, cam, [STOP_R, 0, 0.02], [85, 0, 0.02], "#eab308", 1.6);
-    line3D(w, h, cam, [0, -55, 0.02], [0, -STOP_R, 0.02], "#eab308", 1.6);
-    if (state.layout === "4way") {
-      line3D(w, h, cam, [0, STOP_R, 0.02], [0, 85, 0.02], "#eab308", 1.6);
+    if (state.layout === "2way") {
+      line3D(w, h, cam, [-85, 0, 0.02], [85, 0, 0.02], "#eab308", 1.8);
+    } else {
+      line3D(w, h, cam, [-85, 0, 0.02], [-STOP_R, 0, 0.02], "#eab308", 1.6);
+      line3D(w, h, cam, [STOP_R, 0, 0.02], [85, 0, 0.02], "#eab308", 1.6);
+      line3D(w, h, cam, [0, -55, 0.02], [0, -STOP_R, 0.02], "#eab308", 1.6);
+      if (state.layout === "4way") {
+        line3D(w, h, cam, [0, STOP_R, 0.02], [0, 85, 0.02], "#eab308", 1.6);
+      }
     }
   }
 
@@ -914,7 +940,7 @@
         setMode("simulator");
       }
     } else if (nextMode === "simulator") {
-      $("lbl-stage-status").textContent = `LIVE · ${state.layout === "3way" ? "삼거리(3지)" : "사거리(4지)"}`;
+      $("lbl-stage-status").textContent = `LIVE · ${layoutLabel(state.layout)} 경사뷰(${state.pitchDeg}°)`;
     } else if (nextMode === "remote") {
       $("lbl-stage-status").textContent = "원격 미니PC 관제 모드";
       if (state.remoteUrl) connectRemotePC();
@@ -974,6 +1000,17 @@
     toast(`삼거리(3지) 경사 원근 게이트 적용 (부각 ${state.pitchDeg}°)`);
   });
 
+  if ($("btn-2way")) {
+    $("btn-2way").addEventListener("click", () => {
+      state.layout = "2way";
+      state.gates = presetGates("2way", state.pitchDeg, state.yawDeg);
+      state.simVehicles = [];
+      persistMobileConfig();
+      $("lbl-stage-status").textContent = `LIVE · 양방향 직선 경사뷰(${state.pitchDeg}°)`;
+      toast(`양방향 직선(일직선 교행) 원근 게이트 적용 (부각 ${state.pitchDeg}°)`);
+    });
+  }
+
   if ($("inp-m-pitch")) {
     $("inp-m-pitch").addEventListener("input", (e) => {
       state.pitchDeg = Number(e.target.value || 32);
@@ -994,7 +1031,7 @@
       state.gates = presetGates(state.layout, state.pitchDeg, state.yawDeg);
       state.simVehicles = [];
       persistMobileConfig();
-      $("lbl-stage-status").textContent = `LIVE · ${state.layout === "3way" ? "삼거리" : "사거리"} 경사뷰(${state.pitchDeg}°)`;
+      $("lbl-stage-status").textContent = `LIVE · ${layoutLabel(state.layout)} 경사뷰(${state.pitchDeg}°)`;
       toast(`부각 ${state.pitchDeg}° · 방위각 ${state.yawDeg}° 기준 원근 게이트가 적용되었습니다.`);
     });
   }

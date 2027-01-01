@@ -108,8 +108,8 @@ async def api_apply_preset(
     mode: IntersectionMode,
     payload: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    if mode not in ("4way", "3way"):
-        raise HTTPException(status_code=400, detail="지원되는 프리셋은 '4way' 또는 '3way'입니다.")
+    if mode not in ("4way", "3way", "2way"):
+        raise HTTPException(status_code=400, detail="지원되는 프리셋은 '4way', '3way', '2way'입니다.")
     from .models import default_perspective_quad
     from .perspective import recommended_ground_anchor_y
 

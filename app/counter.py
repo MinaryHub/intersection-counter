@@ -229,6 +229,9 @@ class IntersectionCounter:
                     else:
                         delta = (idx_of[g_out.id] - idx_of[g_in.id]) % 3
                         movements[key] = "left" if delta == 1 else "right"
+                elif n == 2:
+                    # 양방향 교행 일직선 도로: 반대편 게이트 통과는 완만한 곡선 구간 포함 항상 직진으로 판정
+                    movements[key] = "straight"
                 else:
                     mi = ground_mids[g_in.id]
                     mo = ground_mids[g_out.id]

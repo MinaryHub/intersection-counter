@@ -53,6 +53,16 @@ def compute_effective_roi(
         y1 = max(0.0, min(ys) - pad)
         x2 = min(1.0, max(xs) + pad)
         y2 = min(1.0, max(ys) + pad)
+        if (x2 - x1) < 0.22:
+            mx = 0.5 * (x1 + x2)
+            x1 = max(0.0, mx - 0.11)
+            x2 = min(1.0, x1 + 0.22)
+            x1 = max(0.0, x2 - 0.22)
+        if (y2 - y1) < 0.22:
+            my = 0.5 * (y1 + y2)
+            y1 = max(0.0, my - 0.11)
+            y2 = min(1.0, y1 + 0.22)
+            y1 = max(0.0, y2 - 0.22)
         if (x2 - x1) >= 0.18 and (y2 - y1) >= 0.18:
             return (x1, y1, x2, y2)
 

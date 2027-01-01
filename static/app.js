@@ -50,6 +50,7 @@
     videoMeta: document.getElementById("video-meta-text"),
     btnPreset4Way: document.getElementById("btn-preset-4way"),
     btnPreset3Way: document.getElementById("btn-preset-3way"),
+    btnPreset2Way: document.getElementById("btn-preset-2way"),
     btnToggleEdit: document.getElementById("btn-toggle-edit"),
     editBanner: document.getElementById("edit-mode-banner"),
     btnResetQuad: document.getElementById("btn-reset-quad"),
@@ -132,6 +133,13 @@
     toast: document.getElementById("toast-msg"),
   };
 
+  function modeLabelKo(mode) {
+    if (mode === "2way") return "양방향 직선(2방향)";
+    if (mode === "3way") return "삼거리(3지)";
+    if (mode === "4way") return "사거리(4지)";
+    return "사용자 지정";
+  }
+
   let toastTimer = null;
   function showToast(msg) {
     el.toast.textContent = msg;
@@ -182,7 +190,7 @@
       );
       state.quadManuallyEdited = !Boolean(persp.auto_quad_from_gates ?? true);
     }
-    const modeKo = cfg.intersection_mode === "3way" ? "삼거리(3지)" : cfg.intersection_mode === "4way" ? "사거리(4지)" : "사용자 지정";
+    const modeKo = modeLabelKo(cfg.intersection_mode);
     el.sessionLabel.textContent = `활성 세션: ${cfg.session_name} · ${modeKo} · 경사 뷰(부각 ${pitch}° / 방위각 ${yaw}°)`;
 
     // 폼 동기화
@@ -991,7 +999,8 @@
     nextCfg.perspective.quad = state.draftQuad;
     nextCfg.perspective.auto_quad_from_gates = !state.quadManuallyEdited;
 
-    if (nextCfg.gates.length === 3) nextCfg.intersection_mode = "3way";
+    if (nextCfg.gates.length === 2) nextCfg.intersection_mode = "2way";
+    else if (nextCfg.gates.length === 3) nextCfg.intersection_mode = "3way";
     else if (nextCfg.gates.length === 4) nextCfg.intersection_mode = "4way";
     else nextCfg.intersection_mode = "custom";
 
@@ -1020,7 +1029,7 @@
       const p = Math.round(res.config.perspective.camera_pitch_deg);
       const y = Math.round(res.config.perspective.camera_yaw_deg);
       showToast(
-        `${mode === "3way" ? "삼거리(3지)" : "사거리(4지)"} 경사 원근 배치 적용 (부각 ${p}° · 방위각 ${y > 0 ? "+" : ""}${y}°)`
+        `${modeLabelKo(mode)} 경사 원근 배치 적용 (부각 ${p}° · 방위각 ${y > 0 ? "+" : ""}${y}°)`
       );
     } catch (err) {
       showToast(`프리셋 적용 오류: ${err.message}`);
@@ -1029,6 +1038,7 @@
 
   el.btnPreset4Way.addEventListener("click", () => applyPreset("4way"));
   el.btnPreset3Way.addEventListener("click", () => applyPreset("3way"));
+  if (el.btnPreset2Way) el.btnPreset2Way.addEventListener("click", () => applyPreset("2way"));
 
   // 카메라 조망 각도 빠른 프리셋 칩 클릭
   document.querySelectorAll(".angle-chip").forEach((chip) => {
@@ -1044,7 +1054,9 @@
         el.lblYawVal.textContent = `${yaw > 0 ? "+" : ""}${yaw}°`;
       }
       const currMode =
-        state.config && state.config.intersection_mode === "3way" ? "3way" : "4way";
+        state.config && ["2way", "3way", "4way"].includes(state.config.intersection_mode)
+          ? state.config.intersection_mode
+          : "4way";
       applyPreset(currMode, { camera_pitch_deg: pitch, camera_yaw_deg: yaw });
     });
   });

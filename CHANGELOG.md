@@ -2,6 +2,11 @@
 
 이 프로젝트의 주요 변경 사항은 이 문서에 기록됩니다. 버전 규칙은 [Semantic Versioning](https://semver.org/lang/ko/)을 따릅니다.
 
+## [1.4.0] - 2027-01-01
+
+### 변경됨 (Changed)
+- 양방향 교행 일직선 도로(2way) 원근 프리셋, 3D 일직선 교행 시뮬레이터 및 양방향 통과 통계 모드(웹·Windows·Linux·Android) 추가
+
 ## [1.3.0] - 2026-12-31
 
 ### 변경됨 (Changed)

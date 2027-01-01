@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>교차로 원거리 다방향 차량 카운팅 관제 시스템</title>
-  <meta name="description" content="삼거리·사거리 원거리 조망 교차로의 방향별(O-D)·회전유형별·4종 차종별 장시간 무중단 실시간 차량 카운팅 및 통계 관제 대시보드" />
+  <meta name="description" content="양방향 직선·삼거리·사거리 원거리 조망 교차로의 방향별(O-D)·회전유형별·4종 차종별 장시간 무중단 실시간 차량 카운팅 및 통계 관제 대시보드" />
   <meta name="theme-color" content="#121922" />
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <link rel="alternate icon" href="/favicon.ico" />
@@ -20,7 +20,7 @@
         <div class="title-row">
           <span class="status-dot" id="conn-dot" title="실시간 서버 연결 상태"></span>
           <h1 class="app-title">교차로 다방향 교통량 관제 시스템</h1>
-          <button type="button" class="version-badge mono" id="btn-version-badge" title="버전 및 자동 업데이트 관리 열기">v1.1.0</button>
+          <button type="button" class="version-badge mono" id="btn-version-badge" title="버전 및 자동 업데이트 관리 열기">v1.4.0</button>
         </div>
         <p class="app-subtitle" id="active-session-label">세션 로딩 중...</p>
       </div>
@@ -68,6 +68,7 @@
           <div class="toolbar-right">
             <button type="button" class="btn btn-chip" id="btn-preset-4way" title="비스듬히 내려다보는 카메라 각도에 맞춘 사거리 원근 게이트 자동 배치">사거리(4지) 원근 배치</button>
             <button type="button" class="btn btn-chip" id="btn-preset-3way" title="비스듬히 내려다보는 카메라 각도에 맞춘 삼거리 원근 게이트 자동 배치">삼거리(3지) 원근 배치</button>
+            <button type="button" class="btn btn-chip" id="btn-preset-2way" title="양방향 교행 일직선 도로의 진입·진출 원근 게이트 자동 배치">양방향 직선 원근 배치</button>
             <button type="button" class="btn btn-accent-outline" id="btn-toggle-edit">게이트·원근 편집</button>
           </div>
         </div>
@@ -289,6 +290,7 @@
                   <select id="sel-sim-layout">
                     <option value="4way">사거리 (4지 교차로)</option>
                     <option value="3way">삼거리 (3지 T자 교차로)</option>
+                    <option value="2way">양방향 직선 도로 (일직선 교행)</option>
                   </select>
                 </div>
                 <div class="field-group">
