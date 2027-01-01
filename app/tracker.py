@@ -129,13 +129,23 @@ class TrackedVehicle:
         self,
         frame_w: int,
         frame_h: int,
-        anchor_y: float = 0.86,
+        anchor_y: float = 0.84,
+        roll_deg: float = 0.0,
     ) -> tuple[float, float]:
-        """비스듬히 내려다보는 뷰에서 3D 차체 높이 시차(Parallax)를 배제한 하단 타이어 접지점 정규화 좌표(0..1)."""
+        """다각도 경사·기울어진 카메라에서 3D 차체 높이 시차를 배제한 하단 타이어 접지점 정규화 좌표(0..1)."""
         x1, y1, x2, y2 = self.bbox
-        ay = max(0.55, min(0.96, float(anchor_y)))
-        gx = 0.5 * (x1 + x2) / max(1.0, float(frame_w))
-        gy = ((1.0 - ay) * y1 + ay * y2) / max(1.0, float(frame_h))
+        ay = max(0.50, min(0.96, float(anchor_y)))
+        cx_px = 0.5 * (x1 + x2)
+        cy_px = 0.5 * (y1 + y2)
+        bh = max(1.0, y2 - y1)
+        d_px = (ay - 0.5) * bh
+        if abs(roll_deg) >= 0.2:
+            rr = math.radians(float(roll_deg))
+            gx = (cx_px - math.sin(rr) * d_px) / max(1.0, float(frame_w))
+            gy = (cy_px + math.cos(rr) * d_px) / max(1.0, float(frame_h))
+        else:
+            gx = cx_px / max(1.0, float(frame_w))
+            gy = (cy_px + d_px) / max(1.0, float(frame_h))
         return (max(0.0, min(1.0, gx)), max(0.0, min(1.0, gy)))
 
 
@@ -144,11 +154,13 @@ def _association_cost_matrix(
     det_boxes: list[tuple[float, float, float, float]],
     frame_scale: float = 1280.0,
     missed_frames: list[int] | None = None,
-    anchor_y: float = 0.86,
+    anchor_y: float = 0.84,
     homography: object | None = None,
+    frame_w: float = 1280.0,
     frame_h: float = 720.0,
+    roll_deg: float = 0.0,
 ) -> np.ndarray:
-    """경사 조망(Oblique View) 접지점 거리 + 원근 깊이 적응형 반경 + IoU 하이브리드 매칭 비용 행렬."""
+    """전방위 다각도 경사 조망 접지점 거리 + 2D 사영 원근 깊이 적응형 반경 + IoU 하이브리드 매칭 비용 행렬."""
     n_t = len(track_boxes)
     n_d = len(det_boxes)
     if n_t == 0 or n_d == 0:
@@ -174,22 +186,37 @@ def _association_cost_matrix(
     union = t_area + d_area - inter + 1e-6
     iou = inter / union
 
-    # 지붕 높이 시차에 흔들리지 않는 하단 타이어 접지점(Ground Contact Point) 기준 거리 계산
-    ay = max(0.55, min(0.96, float(anchor_y)))
-    tgx, tgy = 0.5 * (tx1 + tx2), (1.0 - ay) * ty1 + ay * ty2
-    dgx, dgy = 0.5 * (dx1 + dx2), (1.0 - ay) * dy1 + ay * dy2
+    # 지붕 높이 시차 및 카메라 수평 기울기(Roll)를 보정한 하단 타이어 접지점(Ground Contact Point) 기준 거리
+    ay = max(0.50, min(0.96, float(anchor_y)))
+    td_px = (ay - 0.5) * np.maximum(1.0, ty2 - ty1)
+    dd_px = (ay - 0.5) * np.maximum(1.0, dy2 - dy1)
+    if abs(roll_deg) >= 0.2:
+        rr = math.radians(float(roll_deg))
+        sr, cr = math.sin(rr), math.cos(rr)
+        tgx = 0.5 * (tx1 + tx2) - sr * td_px
+        tgy = 0.5 * (ty1 + ty2) + cr * td_px
+        dgx = 0.5 * (dx1 + dx2) - sr * dd_px
+        dgy = 0.5 * (dy1 + dy2) + cr * dd_px
+    else:
+        tgx, tgy = 0.5 * (tx1 + tx2), 0.5 * (ty1 + ty2) + td_px
+        dgx, dgy = 0.5 * (dx1 + dx2), 0.5 * (dy1 + dy2) + dd_px
     ground_dist = np.hypot(tgx - dgx, tgy - dgy)
 
     t_diag = np.hypot(tx2 - tx1, ty2 - ty1)
     d_diag = np.hypot(dx2 - dx1, dy2 - dy1)
 
-    # 원근 깊이 스케일: 화면 상단(원거리)에서는 인접 차선 간섭을 막도록 탐색 반경을 좁히고,
-    # 화면 하단(근거리 고속 픽셀 이동)에서는 반경을 자연스럽게 넓힌다.
+    # 2D 사영 원근 깊이 스케일: 360° 전방위(종방향 ±90°·역방향 180°·Roll 포함)에서 소실점 원거리는 좁히고 근거리는 확장
     depth_mult = np.ones((n_t, n_d), dtype=np.float64)
     depth_fn = getattr(homography, "depth_scale_at", None)
     if callable(depth_fn) and getattr(homography, "enabled", False):
+        inv_w = 1.0 / max(1.0, float(frame_w))
         inv_h = 1.0 / max(1.0, float(frame_h))
-        t_scales = np.array([max(0.62, min(1.55, float(depth_fn(float(y) * inv_h)))) for y in tgy[:, 0]])
+        t_scales = np.array(
+            [
+                max(0.60, min(1.60, float(depth_fn(float(tgy[i, 0]) * inv_h, float(tgx[i, 0]) * inv_w))))
+                for i in range(n_t)
+            ]
+        )
         depth_mult = t_scales[:, None]
 
     base_scale = np.maximum(0.16 * max(320.0, frame_scale) * depth_mult, 2.6 * np.maximum(t_diag, d_diag))
@@ -213,7 +240,7 @@ def _association_cost_matrix(
 
 
 class ByteTracker:
-    """비스듬히 내려다보는 경사 뷰(Oblique View) 최적화 2단계 ByteTrack 추적기."""
+    """전방위 다각도 경사 뷰(Oblique View) 최적화 2단계 ByteTrack 추적기."""
 
     def __init__(
         self,
@@ -221,8 +248,9 @@ class ByteTracker:
         low_thresh: float = 0.12,
         max_lost_frames: int = 35,
         min_hits: int = 3,
-        ground_anchor_y: float = 0.86,
+        ground_anchor_y: float = 0.84,
         homography: object | None = None,
+        camera_roll_deg: float = 0.0,
     ) -> None:
         self.high_thresh = high_thresh
         self.low_thresh = low_thresh
@@ -230,6 +258,7 @@ class ByteTracker:
         self.min_hits = min_hits
         self.ground_anchor_y = ground_anchor_y
         self.homography = homography
+        self.camera_roll_deg = float(camera_roll_deg)
 
         self._tracks: dict[int, TrackedVehicle] = {}
         self._next_id: int = 1
@@ -242,6 +271,7 @@ class ByteTracker:
         min_hits: int,
         ground_anchor_y: float | None = None,
         homography: object | None = None,
+        camera_roll_deg: float | None = None,
     ) -> None:
         self.high_thresh = high_thresh
         self.low_thresh = low_thresh
@@ -251,6 +281,8 @@ class ByteTracker:
             self.ground_anchor_y = ground_anchor_y
         if homography is not None:
             self.homography = homography
+        if camera_roll_deg is not None:
+            self.camera_roll_deg = float(camera_roll_deg)
 
     def reset(self) -> None:
         self._tracks.clear()
@@ -259,10 +291,17 @@ class ByteTracker:
     def all_known_ids(self) -> set[int]:
         return set(self._tracks.keys())
 
-    def _depth_scale_for_box(self, y2: float, frame_h: int) -> float:
+    def _depth_scale_for_box(
+        self, x_center: float, y_foot: float, frame_w: int, frame_h: int
+    ) -> float:
         depth_fn = getattr(self.homography, "depth_scale_at", None)
         if callable(depth_fn) and getattr(self.homography, "enabled", False):
-            return float(depth_fn(y2 / max(1.0, float(frame_h))))
+            return float(
+                depth_fn(
+                    y_foot / max(1.0, float(frame_h)),
+                    x_center / max(1.0, float(frame_w)),
+                )
+            )
         return 1.0
 
     def update(
@@ -298,7 +337,9 @@ class ByteTracker:
                 missed_frames=missed1,
                 anchor_y=self.ground_anchor_y,
                 homography=self.homography,
+                frame_w=float(frame_w),
                 frame_h=float(frame_h),
+                roll_deg=self.camera_roll_deg,
             )
             r_ind, c_ind = linear_sum_assignment(cost1)
             for r, c in zip(r_ind, c_ind):
@@ -318,7 +359,9 @@ class ByteTracker:
                 missed_frames=missed2,
                 anchor_y=self.ground_anchor_y,
                 homography=self.homography,
+                frame_w=float(frame_w),
                 frame_h=float(frame_h),
+                roll_deg=self.camera_roll_deg,
             )
             r_ind2, c_ind2 = linear_sum_assignment(cost2)
             for r2, c2 in zip(r_ind2, c_ind2):
@@ -352,8 +395,13 @@ class ByteTracker:
                 latest_conf=conf,
             )
             area = max(16.0, (x2 - x1) * (y2 - y1))
-            tr.add_vote(vtype, conf, area, depth_scale=self._depth_scale_for_box(y2, frame_h))
-            gx, gy = tr.ground_point_norm(frame_w, frame_h, self.ground_anchor_y)
+            gx, gy = tr.ground_point_norm(frame_w, frame_h, self.ground_anchor_y, self.camera_roll_deg)
+            tr.add_vote(
+                vtype,
+                conf,
+                area,
+                depth_scale=self._depth_scale_for_box(gx * frame_w, gy * frame_h, frame_w, frame_h),
+            )
             tr.trail.append((timestamp, gx, gy))
             self._tracks[tid] = tr
 
@@ -388,6 +436,11 @@ class ByteTracker:
         tr.time_since_update = 0
         tr.last_seen_ts = timestamp
         area = max(16.0, (x2 - x1) * (y2 - y1))
-        tr.add_vote(vtype, conf, area, depth_scale=self._depth_scale_for_box(y2, frame_h))
-        gx, gy = tr.ground_point_norm(frame_w, frame_h, self.ground_anchor_y)
+        gx, gy = tr.ground_point_norm(frame_w, frame_h, self.ground_anchor_y, self.camera_roll_deg)
+        tr.add_vote(
+            vtype,
+            conf,
+            area,
+            depth_scale=self._depth_scale_for_box(gx * frame_w, gy * frame_h, frame_w, frame_h),
+        )
         tr.trail.append((timestamp, gx, gy))

@@ -111,25 +111,31 @@ async def api_apply_preset(
     if mode not in ("4way", "3way", "2way"):
         raise HTTPException(status_code=400, detail="지원되는 프리셋은 '4way', '3way', '2way'입니다.")
     from .models import default_perspective_quad
-    from .perspective import recommended_ground_anchor_y
+    from .perspective import recommended_ground_anchor_y, wrap_yaw_deg
 
     p = get_pipeline()
     cfg = p.get_config()
     if payload:
         if "camera_pitch_deg" in payload:
-            cfg.perspective.camera_pitch_deg = max(15.0, min(72.0, float(payload["camera_pitch_deg"])))
+            cfg.perspective.camera_pitch_deg = max(8.0, min(88.5, float(payload["camera_pitch_deg"])))
             cfg.perspective.ground_anchor_y = recommended_ground_anchor_y(cfg.perspective.camera_pitch_deg)
         if "camera_yaw_deg" in payload:
-            cfg.perspective.camera_yaw_deg = max(-60.0, min(60.0, float(payload["camera_yaw_deg"])))
+            cfg.perspective.camera_yaw_deg = wrap_yaw_deg(float(payload["camera_yaw_deg"]))
+        if "camera_roll_deg" in payload:
+            cfg.perspective.camera_roll_deg = max(-30.0, min(30.0, float(payload["camera_roll_deg"])))
+        elif "camera_pitch_deg" in payload or "camera_yaw_deg" in payload:
+            cfg.perspective.camera_roll_deg = 0.0
 
     pitch = cfg.perspective.camera_pitch_deg
     yaw = cfg.perspective.camera_yaw_deg
+    roll = cfg.perspective.camera_roll_deg
     cfg.intersection_mode = mode
-    cfg.gates = default_gates_for_mode(mode, pitch_deg=pitch, yaw_deg=yaw)
+    cfg.gates = default_gates_for_mode(mode, pitch_deg=pitch, yaw_deg=yaw, roll_deg=roll)
     cfg.perspective.auto_quad_from_gates = True
-    cfg.perspective.quad = default_perspective_quad(pitch, yaw)
+    cfg.perspective.quad = default_perspective_quad(pitch, yaw, roll)
     cfg.camera.simulator_pitch_deg = pitch
     cfg.camera.simulator_yaw_deg = yaw
+    cfg.camera.simulator_roll_deg = roll
     cfg.movement_overrides = {}
     if cfg.camera.source_type == "simulator":
         cfg.camera.simulator_layout = mode

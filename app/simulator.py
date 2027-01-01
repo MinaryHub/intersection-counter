@@ -100,6 +100,7 @@ class IntersectionSimulator:
         density: Literal["low", "normal", "high"] = "normal",
         pitch_deg: float = 32.0,
         yaw_deg: float = -8.0,
+        roll_deg: float = 0.0,
         seed: int = 42,
     ) -> None:
         self.width = width
@@ -108,6 +109,7 @@ class IntersectionSimulator:
         self.density: Literal["low", "normal", "high"] = density
         self.pitch_deg = float(pitch_deg)
         self.yaw_deg = float(yaw_deg)
+        self.roll_deg = float(roll_deg)
 
         self._rng = random.Random(seed)
         self._vehicles: list[SimVehicle3D] = []
@@ -118,10 +120,11 @@ class IntersectionSimulator:
         self._cam = PinholeObliqueCamera(
             pitch_deg=self.pitch_deg,
             yaw_deg=self.yaw_deg,
+            roll_deg=self.roll_deg,
             aspect=self.width / max(1.0, float(self.height)),
         )
         self._bg_cache: np.ndarray | None = None
-        self._bg_key: tuple[int, int, str, float, float] = (0, 0, "", 0.0, 0.0)
+        self._bg_key: tuple[int, int, str, float, float, float] = (0, 0, "", 0.0, 0.0, 0.0)
         self._build_background()
 
     def configure(
@@ -130,6 +133,7 @@ class IntersectionSimulator:
         density: Literal["low", "normal", "high"] | None = None,
         pitch_deg: float | None = None,
         yaw_deg: float | None = None,
+        roll_deg: float | None = None,
         width: int | None = None,
         height: int | None = None,
     ) -> None:
@@ -152,11 +156,15 @@ class IntersectionSimulator:
         if yaw_deg is not None and abs(float(yaw_deg) - self.yaw_deg) >= 0.2:
             self.yaw_deg = float(yaw_deg)
             geom_changed = True
+        if roll_deg is not None and abs(float(roll_deg) - self.roll_deg) >= 0.2:
+            self.roll_deg = float(roll_deg)
+            geom_changed = True
 
         if geom_changed or self._bg_cache is None:
             self._cam = PinholeObliqueCamera(
                 pitch_deg=self.pitch_deg,
                 yaw_deg=self.yaw_deg,
+                roll_deg=self.roll_deg,
                 aspect=self.width / max(1.0, float(self.height)),
             )
             self._build_background()
@@ -169,9 +177,8 @@ class IntersectionSimulator:
         outline: tuple[int, int, int] | None = None,
         thickness: int = 1,
     ) -> None:
-        arr = np.array(pts_3d, dtype=np.float64)
-        px, cz = self._cam.project_points_px(arr, self.width, self.height)
-        if np.any(cz <= 0.6):
+        px = self._cam.clip_polygon_px(pts_3d, self.width, self.height, z_near=1.0)
+        if px is None:
             return
         poly = np.round(px).astype(np.int32)
         cv2.fillPoly(img, [poly], color, cv2.LINE_AA)
@@ -186,12 +193,10 @@ class IntersectionSimulator:
         color: tuple[int, int, int],
         thickness: int = 2,
     ) -> None:
-        px, cz = self._cam.project_points_px(np.array([p1, p2], dtype=np.float64), self.width, self.height)
-        if np.any(cz <= 0.6):
+        seg = self._cam.clip_segment_px(p1, p2, self.width, self.height, z_near=1.0)
+        if seg is None:
             return
-        pt1 = (int(round(px[0, 0])), int(round(px[0, 1])))
-        pt2 = (int(round(px[1, 0])), int(round(px[1, 1])))
-        cv2.line(img, pt1, pt2, color, thickness, cv2.LINE_AA)
+        cv2.line(img, seg[0], seg[1], color, thickness, cv2.LINE_AA)
 
     def _draw_3d_dashed_ground_line(
         self,
@@ -248,14 +253,21 @@ class IntersectionSimulator:
         self._fill_3d_poly(img, t, top_bgr, outline=_scale_bgr(top_bgr, 1.15))
 
     def _build_background(self) -> None:
-        """고지대·건물 옥상·육교에서 비스듬히 내려다본 3D 원근 교차로 배경을 사전 렌더링한다."""
+        """저각 폴대·육교·고층 옥상·360° 전방위·기울어진 거치대 3D 원근 교차로 배경을 사전 렌더링한다."""
         w, h = self.width, self.height
-        # 상단(원거리 대기 연무 톤) -> 하단(근거리 지면 톤) 수직 그라데이션
+        # 하늘/원거리 대기 연무 그라데이션 (저각·Roll 회전 시 지평선 위 하늘 배경으로 자연스럽게 노출)
         y_ratio = np.linspace(0.0, 1.0, h, dtype=np.float32)[:, None]
-        top_tone = np.array([52.0, 56.0, 50.0], dtype=np.float32)
-        bot_tone = np.array([34.0, 41.0, 37.0], dtype=np.float32)
-        grad = (top_tone[None, :] * (1.0 - y_ratio) + bot_tone[None, :] * y_ratio)[:, None, :]
-        bg = np.broadcast_to(grad, (h, w, 3)).copy()
+        sky_top = np.array([62.0, 54.0, 44.0], dtype=np.float32)
+        sky_bot = np.array([48.0, 52.0, 48.0], dtype=np.float32)
+        grad = (sky_top[None, :] * (1.0 - y_ratio) + sky_bot[None, :] * y_ratio)[:, None, :]
+        bg = np.broadcast_to(grad, (h, w, 3)).copy().astype(np.uint8)
+
+        # 광역 3D 지면 평면(Z=-0.01): 저각 및 Roll 기울기 뷰에서 실제 지평선 각도를 그대로 재현
+        self._fill_3d_poly(
+            bg,
+            [(-900.0, -900.0, -0.01), (900.0, -900.0, -0.01), (900.0, 900.0, -0.01), (-900.0, 900.0, -0.01)],
+            (37, 43, 39),
+        )
 
         noise = np.random.default_rng(11).integers(-3, 4, size=(h, w, 3), dtype=np.int16)
         bg = np.clip(bg.astype(np.int16) + noise, 0, 255).astype(np.uint8)
@@ -263,8 +275,8 @@ class IntersectionSimulator:
         rw = ROAD_HALF_WIDTH_M          # 8.6m (왕복 4차로)
         sw = rw + 2.4                   # 11.0m (보도블록 외곽)
         stop_r = STOP_LINE_DIST_M       # 15.2m (정지선 위치)
-        far_ext = 95.0                  # 원거리 도로 연장 길이 (m)
-        near_ext = 62.0                 # 근거리 도로 연장 길이 (m)
+        far_ext = 105.0                 # 360° 전방위 대칭 도로 연장 길이 (m)
+        near_ext = 105.0
 
         sw_color = (74, 79, 84)
         curb_line = (92, 98, 104)
@@ -311,27 +323,27 @@ class IntersectionSimulator:
                 asphalt,
             )
 
-        # 3) 주변 도시 블록 3D 입체 기단 (수직 탑뷰가 아닌 경사 시점을 직관적으로 보여주는 3D 구조물)
+        # 3) 주변 도시 블록 3D 입체 기단 (360° 회전 대칭 배치)
         b_col = (60, 67, 73)
         if self.layout == "4way":
             blocks = [
-                (-65.0, 14.5, -14.5, 68.0, 2.4),   # 북서 원거리 블록
-                (14.5, 14.5, 65.0, 68.0, 2.8),     # 북동 원거리 블록
-                (-65.0, -52.0, -15.5, -15.5, 1.6), # 남서 근거리 블록
-                (15.5, -52.0, 65.0, -15.5, 1.6),   # 남동 근거리 블록
+                (-65.0, 14.5, -14.5, 68.0, 2.4),    # 북서 블록
+                (14.5, 14.5, 65.0, 68.0, 2.8),      # 북동 블록
+                (-65.0, -68.0, -15.5, -15.5, 1.8),  # 남서 블록
+                (15.5, -68.0, 65.0, -15.5, 1.8),    # 남동 블록
             ]
         elif self.layout == "2way":
             blocks = [
-                (-65.0, 14.5, -4.0, 56.0, 2.5),    # 직선 도로 북서 연도 건물 블록
-                (4.0, 14.5, 65.0, 56.0, 2.7),      # 직선 도로 북동 연도 건물 블록
-                (-65.0, -52.0, -4.0, -14.8, 1.5),  # 직선 도로 남서 연도 건물 블록
-                (4.0, -52.0, 65.0, -14.8, 1.5),    # 직선 도로 남동 연도 건물 블록
+                (-65.0, 14.5, -4.0, 58.0, 2.5),     # 직선 도로 북서 연도 건물 블록
+                (4.0, 14.5, 65.0, 58.0, 2.7),       # 직선 도로 북동 연도 건물 블록
+                (-65.0, -58.0, -4.0, -14.8, 1.8),   # 직선 도로 남서 연도 건물 블록
+                (4.0, -58.0, 65.0, -14.8, 1.8),     # 직선 도로 남동 연도 건물 블록
             ]
         else:
             blocks = [
-                (-65.0, 14.5, 65.0, 56.0, 2.6),    # 삼거리 북측 연속 건물/방음벽 블록
-                (-65.0, -52.0, -15.5, -15.5, 1.6),
-                (15.5, -52.0, 65.0, -15.5, 1.6),
+                (-65.0, 14.5, 65.0, 58.0, 2.6),     # 삼거리 북측 연속 건물/방음벽 블록
+                (-65.0, -68.0, -15.5, -15.5, 1.8),
+                (15.5, -68.0, 65.0, -15.5, 1.8),
             ]
         # 먼 블록부터 렌더링
         blocks_sorted = sorted(
@@ -444,7 +456,14 @@ class IntersectionSimulator:
                 self._draw_3d_line(bg, (px_m, py_m, 6.0), (px_m + arm_dx, py_m, 6.0), (145, 154, 162), 2)
 
         self._bg_cache = bg
-        self._bg_key = (w, h, self.layout, round(self.pitch_deg, 1), round(self.yaw_deg, 1))
+        self._bg_key = (
+            w,
+            h,
+            self.layout,
+            round(self.pitch_deg, 1),
+            round(self.yaw_deg, 1),
+            round(self.roll_deg, 1),
+        )
 
     def _choose_vehicle_type(self) -> VehicleClassKey:
         r = self._rng.random()
@@ -463,8 +482,9 @@ class IntersectionSimulator:
         off_in = 2.15 if lane_idx == 0 else 6.35
         off_out = 2.15 if lane_idx == 0 else 6.35
 
-        far_d = 52.0
-        near_d = 38.0
+        # 360° 전방위 시점에서도 모든 진입로가 충분한 추적 프레임 거리를 확보하도록 4방향 대칭 46m 적용
+        far_d = 46.0
+        near_d = 46.0
         side_d = 46.0
 
         # 우향 월드 좌표계 (+X=동, +Y=북): 진행 방향의 오른쪽 차선으로 진입
@@ -669,7 +689,14 @@ class IntersectionSimulator:
         self._last_ts = now
         self._sim_clock += dt
 
-        cur_key = (self.width, self.height, self.layout, round(self.pitch_deg, 1), round(self.yaw_deg, 1))
+        cur_key = (
+            self.width,
+            self.height,
+            self.layout,
+            round(self.pitch_deg, 1),
+            round(self.yaw_deg, 1),
+            round(self.roll_deg, 1),
+        )
         if self._bg_cache is None or self._bg_key != cur_key:
             self._build_background()
 

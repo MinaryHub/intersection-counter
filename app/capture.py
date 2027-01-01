@@ -116,6 +116,7 @@ class ResilientVideoCapture:
             density=config.simulator_density,
             pitch_deg=config.simulator_pitch_deg,
             yaw_deg=config.simulator_yaw_deg,
+            roll_deg=config.simulator_roll_deg,
         )
         self._force_reopen = threading.Event()
 
@@ -151,6 +152,7 @@ class ResilientVideoCapture:
                 density=new_cfg.simulator_density,
                 pitch_deg=new_cfg.simulator_pitch_deg,
                 yaw_deg=new_cfg.simulator_yaw_deg,
+                roll_deg=new_cfg.simulator_roll_deg,
                 width=new_cfg.width,
                 height=new_cfg.height,
             )
@@ -245,8 +247,13 @@ class ResilientVideoCapture:
                 frame, sim_dets = self._simulator.step()
                 h, w = frame.shape[:2]
                 self.connected = True
+                roll_part = (
+                    f" · 기울기 {cfg.simulator_roll_deg:+.0f}°"
+                    if abs(cfg.simulator_roll_deg) >= 0.5
+                    else ""
+                )
                 self.status_message = (
-                    f"3D 경사 조망 시뮬레이터 ({cfg.simulator_layout.upper()} · 부각 {cfg.simulator_pitch_deg:.0f}°)"
+                    f"3D 다각도 시뮬레이터 ({cfg.simulator_layout.upper()} · 부각 {cfg.simulator_pitch_deg:.0f}° · 방위각 {cfg.simulator_yaw_deg:+.0f}°{roll_part})"
                 )
                 self.active_resolution = (w, h)
                 self._publish_frame(frame, sim_dets)

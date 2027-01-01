@@ -99,44 +99,52 @@ class ROIConfig:
 
 @dataclass
 class PerspectiveConfig:
-    """위에서 비스듬히 내려다보는 경사 카메라(Oblique View) 원근·접지점 호모그래피 보정 설정."""
+    """전방위 다각도 경사 카메라(Oblique View) 원근·접지점·수평 기울기 호모그래피 보정 설정."""
 
     enabled: bool = True
-    camera_pitch_deg: float = 32.0     # 내려다보는 부각 (15°~72°; 90° 수직 탑뷰가 아닌 경사 조망)
-    camera_yaw_deg: float = -8.0       # 대각선 방위각 회전 (-60°~+60°)
-    ground_anchor_y: float = 0.86      # 차량 박스 상단(0)~하단(1) 중 도로 타이어 접지점 비율 (3D 차체 높이 시차 제거)
-    far_zone_boost: bool = True        # 원거리 상단 진입로 소형 차량 고해상도 집중 검출 활성화
+    camera_pitch_deg: float = 32.0     # 내려다보는 부각 (8°~88.5°; 저각 폴대~고층 급경사)
+    camera_yaw_deg: float = -8.0       # 전방위 방위각 회전 (-180°~+180°; 종방향·대각선·역방향 포함)
+    camera_roll_deg: float = 0.0       # 카메라 수평 기울기 (-30°~+30°; 경사 거치대·언덕길 보정)
+    ground_anchor_y: float = 0.84      # 차량 박스 상단(0)~하단(1) 중 도로 타이어 접지점 비율
+    far_zone_boost: bool = True        # 원거리 소실점 진입로 소형 차량 고해상도 집중 검출 활성화
     show_ground_grid: bool = True      # 화면 오버레이에 3D 원근 지면 보정 격자 가이드 표시
     auto_quad_from_gates: bool = True  # 게이트·카메라 각도에 맞춰 4점 원근 사각형 자동 산출 (수동 드래그 시 False)
-    quad: list[list[float]] = field(default_factory=list)  # [[x,y] x 4]: NW, NE, SE, SW (0..1)
+    quad: list[list[float]] = field(default_factory=list)  # [[x,y] x 4]: 지면 4기준점 (0..1)
 
     def __post_init__(self) -> None:
-        self.camera_pitch_deg = max(15.0, min(72.0, float(self.camera_pitch_deg)))
-        self.camera_yaw_deg = max(-60.0, min(60.0, float(self.camera_yaw_deg)))
-        self.ground_anchor_y = max(0.60, min(0.96, float(self.ground_anchor_y)))
+        from .perspective import wrap_yaw_deg
+
+        self.camera_pitch_deg = max(8.0, min(88.5, float(self.camera_pitch_deg)))
+        self.camera_yaw_deg = wrap_yaw_deg(self.camera_yaw_deg)
+        self.camera_roll_deg = max(-30.0, min(30.0, float(self.camera_roll_deg)))
+        self.ground_anchor_y = max(0.50, min(0.96, float(self.ground_anchor_y)))
         if not self.quad or len(self.quad) != 4:
-            self.quad = default_perspective_quad(self.camera_pitch_deg, self.camera_yaw_deg)
+            self.quad = default_perspective_quad(
+                self.camera_pitch_deg, self.camera_yaw_deg, self.camera_roll_deg
+            )
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> PerspectiveConfig:
-        from .perspective import recommended_ground_anchor_y
+        from .perspective import recommended_ground_anchor_y, wrap_yaw_deg
 
-        pitch = max(15.0, min(72.0, float(data.get("camera_pitch_deg", 32.0))))
-        yaw = max(-60.0, min(60.0, float(data.get("camera_yaw_deg", -8.0))))
+        pitch = max(8.0, min(88.5, float(data.get("camera_pitch_deg", 32.0))))
+        yaw = wrap_yaw_deg(float(data.get("camera_yaw_deg", -8.0)))
+        roll = max(-30.0, min(30.0, float(data.get("camera_roll_deg", 0.0))))
         default_anchor = recommended_ground_anchor_y(pitch)
         raw_quad = data.get("quad")
         quad = (
             [[float(pt[0]), float(pt[1])] for pt in raw_quad]
             if isinstance(raw_quad, list) and len(raw_quad) == 4
-            else default_perspective_quad(pitch, yaw)
+            else default_perspective_quad(pitch, yaw, roll)
         )
         return cls(
             enabled=bool(data.get("enabled", True)),
             camera_pitch_deg=pitch,
             camera_yaw_deg=yaw,
+            camera_roll_deg=roll,
             ground_anchor_y=float(data.get("ground_anchor_y", default_anchor)),
             far_zone_boost=bool(data.get("far_zone_boost", True)),
             show_ground_grid=bool(data.get("show_ground_grid", True)),
@@ -161,12 +169,15 @@ class CameraSourceConfig:
     simulator_density: Literal["low", "normal", "high"] = "normal"
     simulator_pitch_deg: float = 32.0
     simulator_yaw_deg: float = -8.0
+    simulator_roll_deg: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> CameraSourceConfig:
+        from .perspective import wrap_yaw_deg
+
         return cls(
             source_type=data.get("source_type", "simulator"),
             usb_index=int(data.get("usb_index", 0)),
@@ -178,8 +189,9 @@ class CameraSourceConfig:
             use_mjpg=bool(data.get("use_mjpg", True)),
             simulator_layout=data.get("simulator_layout", "4way"),
             simulator_density=data.get("simulator_density", "normal"),
-            simulator_pitch_deg=max(15.0, min(72.0, float(data.get("simulator_pitch_deg", 32.0)))),
-            simulator_yaw_deg=max(-60.0, min(60.0, float(data.get("simulator_yaw_deg", -8.0)))),
+            simulator_pitch_deg=max(8.0, min(88.5, float(data.get("simulator_pitch_deg", 32.0)))),
+            simulator_yaw_deg=wrap_yaw_deg(float(data.get("simulator_yaw_deg", -8.0))),
+            simulator_roll_deg=max(-30.0, min(30.0, float(data.get("simulator_roll_deg", 0.0)))),
         )
 
 
@@ -245,6 +257,7 @@ class SystemConfig:
                 self.intersection_mode,
                 pitch_deg=self.perspective.camera_pitch_deg,
                 yaw_deg=self.perspective.camera_yaw_deg,
+                roll_deg=self.perspective.camera_roll_deg,
             )
 
     def to_dict(self) -> dict[str, Any]:
@@ -275,6 +288,7 @@ class SystemConfig:
                 mode,
                 pitch_deg=perspective.camera_pitch_deg,
                 yaw_deg=perspective.camera_yaw_deg,
+                roll_deg=perspective.camera_roll_deg,
             )
         )
         # 기존 수직 탑뷰(90°) 기본 게이트가 저장되어 있던 DB는 비스듬한 경사 원근 게이트로 자동 업그레이드
@@ -283,22 +297,29 @@ class SystemConfig:
                 mode,
                 pitch_deg=perspective.camera_pitch_deg,
                 yaw_deg=perspective.camera_yaw_deg,
+                roll_deg=perspective.camera_roll_deg,
             )
             perspective.quad = default_perspective_quad(
-                perspective.camera_pitch_deg, perspective.camera_yaw_deg
+                perspective.camera_pitch_deg,
+                perspective.camera_yaw_deg,
+                perspective.camera_roll_deg,
             )
         elif perspective.auto_quad_from_gates:
             perspective.quad = derive_quad_from_gates_and_angles(
                 gates,
                 pitch_deg=perspective.camera_pitch_deg,
                 yaw_deg=perspective.camera_yaw_deg,
+                roll_deg=perspective.camera_roll_deg,
             )
 
-        cam = CameraSourceConfig.from_dict(data.get("camera", {}))
-        if "simulator_pitch_deg" not in data.get("camera", {}):
+        cam_data = data.get("camera", {})
+        cam = CameraSourceConfig.from_dict(cam_data)
+        if "simulator_pitch_deg" not in cam_data:
             cam.simulator_pitch_deg = perspective.camera_pitch_deg
-        if "simulator_yaw_deg" not in data.get("camera", {}):
+        if "simulator_yaw_deg" not in cam_data:
             cam.simulator_yaw_deg = perspective.camera_yaw_deg
+        if "simulator_roll_deg" not in cam_data:
+            cam.simulator_roll_deg = perspective.camera_roll_deg
 
         return cls(
             session_name=str(data.get("session_name", "교차로 교통량 조사 #1")),
@@ -340,21 +361,26 @@ class PassageEvent:
 
 
 def default_perspective_quad(
-    pitch_deg: float = 32.0, yaw_deg: float = -8.0
+    pitch_deg: float = 32.0,
+    yaw_deg: float = -8.0,
+    roll_deg: float = 0.0,
 ) -> list[list[float]]:
-    """위에서 비스듬히 내려다보는 카메라 각도에 대응하는 교차로 4점 원근 사각형 [NW, NE, SE, SW] 반환."""
+    """다각도 카메라(부각·방위각·수평 기울기)에 대응하는 교차로 4점 원근 사각형 반환."""
     from .perspective import PinholeObliqueCamera
 
-    return PinholeObliqueCamera(pitch_deg=pitch_deg, yaw_deg=yaw_deg).default_quad_norm()
+    return PinholeObliqueCamera(
+        pitch_deg=pitch_deg, yaw_deg=yaw_deg, roll_deg=roll_deg
+    ).default_quad_norm()
 
 
 def default_gates_for_mode(
     mode: IntersectionMode,
     pitch_deg: float = 32.0,
     yaw_deg: float = -8.0,
+    roll_deg: float = 0.0,
 ) -> list[GateConfig]:
-    """비스듬히 내려다보는 경사 조망 기준 삼거리(3지)·사거리(4지) 원근 정지선 게이트 프리셋을 생성한다."""
+    """다각도 카메라 기준 양방향 직선·삼거리·사거리 원근 정지선 게이트 프리셋을 생성한다."""
     from .perspective import PinholeObliqueCamera
 
-    cam = PinholeObliqueCamera(pitch_deg=pitch_deg, yaw_deg=yaw_deg)
+    cam = PinholeObliqueCamera(pitch_deg=pitch_deg, yaw_deg=yaw_deg, roll_deg=roll_deg)
     return [GateConfig.from_dict(g) for g in cam.default_gates_raw(mode)]

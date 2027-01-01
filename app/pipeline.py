@@ -86,6 +86,7 @@ class IntersectionPipeline:
             min_hits=self._cfg.inference.min_track_frames,
             ground_anchor_y=self._cfg.perspective.ground_anchor_y,
             homography=self.counter.homography,
+            camera_roll_deg=self._cfg.perspective.camera_roll_deg,
         )
         from .paths import get_resource_root
 
@@ -186,10 +187,12 @@ class IntersectionPipeline:
                 self._cfg.camera.simulator_layout,
                 round(self._cfg.camera.simulator_pitch_deg, 1),
                 round(self._cfg.camera.simulator_yaw_deg, 1),
+                round(self._cfg.camera.simulator_roll_deg, 1),
             )
             if new_cfg.camera.source_type == "simulator":
                 new_cfg.camera.simulator_pitch_deg = new_cfg.perspective.camera_pitch_deg
                 new_cfg.camera.simulator_yaw_deg = new_cfg.perspective.camera_yaw_deg
+                new_cfg.camera.simulator_roll_deg = new_cfg.perspective.camera_roll_deg
             new_source = (
                 new_cfg.camera.source_type,
                 new_cfg.camera.usb_index,
@@ -198,6 +201,7 @@ class IntersectionPipeline:
                 new_cfg.camera.simulator_layout,
                 round(new_cfg.camera.simulator_pitch_deg, 1),
                 round(new_cfg.camera.simulator_yaw_deg, 1),
+                round(new_cfg.camera.simulator_roll_deg, 1),
             )
             self._cfg = new_cfg
             self.counter.update_config(new_cfg)
@@ -208,6 +212,7 @@ class IntersectionPipeline:
                 min_hits=new_cfg.inference.min_track_frames,
                 ground_anchor_y=new_cfg.perspective.ground_anchor_y,
                 homography=self.counter.homography,
+                camera_roll_deg=new_cfg.perspective.camera_roll_deg,
             )
             if prev_source != new_source:
                 self.tracker.reset()
@@ -217,7 +222,7 @@ class IntersectionPipeline:
         self.db.save_system_config(new_cfg)
         self.db.log_event(
             "INFO",
-            f"설정 업데이트 적용 (모드: {new_cfg.intersection_mode}, 부각: {new_cfg.perspective.camera_pitch_deg:.0f}°, 방위각: {new_cfg.perspective.camera_yaw_deg:.0f}°)",
+            f"설정 업데이트 적용 (모드: {new_cfg.intersection_mode}, 부각: {new_cfg.perspective.camera_pitch_deg:.0f}°, 방위각: {new_cfg.perspective.camera_yaw_deg:.0f}°, 기울기: {new_cfg.perspective.camera_roll_deg:.0f}°)",
         )
         return new_cfg
 
@@ -308,6 +313,7 @@ class IntersectionPipeline:
             "perspective_enabled": p_cfg.enabled,
             "camera_pitch_deg": p_cfg.camera_pitch_deg,
             "camera_yaw_deg": p_cfg.camera_yaw_deg,
+            "camera_roll_deg": p_cfg.camera_roll_deg,
             "ground_anchor_y": p_cfg.ground_anchor_y,
             "perspective_quad": list(self.counter.effective_quad),
             "perspective_grid": list(self.counter.ground_grid_lines),
@@ -341,10 +347,11 @@ class IntersectionPipeline:
 
             eff_roi = compute_effective_roi(cfg.roi, cfg.gates)
             anchor_y = cfg.perspective.ground_anchor_y
+            roll_deg = cfg.perspective.camera_roll_deg
 
             if self._paused:
                 if self.viewer_count > 0:
-                    self._encode_and_publish_jpeg(cap_item.frame, [], eff_roi, anchor_y)
+                    self._encode_and_publish_jpeg(cap_item.frame, [], eff_roi, anchor_y, roll_deg)
                 time.sleep(0.03)
                 continue
 
@@ -355,13 +362,20 @@ class IntersectionPipeline:
             )
 
             if cap_item.sim_detections is not None:
+                import math as _math
+
                 rx1, ry1, rx2, ry2 = eff_roi[0] * fw, eff_roi[1] * fh, eff_roi[2] * fw, eff_roi[3] * fh
-                dets = [
-                    d
-                    for d in cap_item.sim_detections
-                    if rx1 <= 0.5 * (d[0] + d[2]) <= rx2
-                    and ry1 <= ((1.0 - anchor_y) * d[1] + anchor_y * d[3]) <= ry2
-                ]
+                rr = _math.radians(roll_deg) if abs(roll_deg) >= 0.2 else 0.0
+                sr, cr = _math.sin(rr), _math.cos(rr)
+                dets = []
+                for d in cap_item.sim_detections:
+                    cx_d = 0.5 * (d[0] + d[2])
+                    cy_d = 0.5 * (d[1] + d[3])
+                    off_d = (anchor_y - 0.5) * max(1.0, d[3] - d[1])
+                    gx_d = cx_d - sr * off_d
+                    gy_d = cy_d + cr * off_d
+                    if rx1 <= gx_d <= rx2 and ry1 <= gy_d <= ry2:
+                        dets.append(d)
                 cached_dets = dets
             elif run_detector_this_frame:
                 try:
@@ -413,7 +427,7 @@ class IntersectionPipeline:
             inv_h = 1.0 / max(1.0, float(fh))
             overlay_items = []
             for tr in confirmed_tracks:
-                gx, gy = tr.ground_point_norm(fw, fh, anchor_y)
+                gx, gy = tr.ground_point_norm(fw, fh, anchor_y, roll_deg)
                 overlay_items.append(
                     {
                         "id": tr.track_id,
@@ -434,7 +448,9 @@ class IntersectionPipeline:
                 self._effective_roi = eff_roi
 
             if self.viewer_count > 0:
-                self._encode_and_publish_jpeg(cap_item.frame, confirmed_tracks, eff_roi, anchor_y)
+                self._encode_and_publish_jpeg(
+                    cap_item.frame, confirmed_tracks, eff_roi, anchor_y, roll_deg
+                )
 
             if now_mono - last_gc_ts >= 300.0:
                 gc.collect()
@@ -445,7 +461,8 @@ class IntersectionPipeline:
         frame_bgr: np.ndarray,
         tracks: list[TrackedVehicle],
         eff_roi: tuple[float, float, float, float],
-        anchor_y: float = 0.86,
+        anchor_y: float = 0.84,
+        roll_deg: float = 0.0,
     ) -> None:
         vis = frame_bgr.copy()
         fh, fw = vis.shape[:2]
@@ -472,7 +489,7 @@ class IntersectionPipeline:
 
             # 3D 경사 뷰 바운딩 박스 + 하단 타이어 접지 기준점(Ground Contact Point) 표시
             cv2.rectangle(vis, (x1, y1), (x2, y2), color, 2, cv2.LINE_AA)
-            gx_norm, gy_norm = tr.ground_point_norm(fw, fh, anchor_y)
+            gx_norm, gy_norm = tr.ground_point_norm(fw, fh, anchor_y, roll_deg)
             gpx, gpy = int(round(gx_norm * fw)), int(round(gy_norm * fh))
             cv2.circle(vis, (gpx, gpy), 4, (15, 20, 25), -1, cv2.LINE_AA)
             cv2.circle(vis, (gpx, gpy), 3, color, -1, cv2.LINE_AA)

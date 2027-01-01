@@ -253,9 +253,41 @@ class VehicleONNXDetector:
         all_scores: list[np.ndarray] = []
         all_coco: list[np.ndarray] = []
 
+        persp_on = bool(getattr(homography, "enabled", False))
+        depth_fn = getattr(homography, "depth_scale_at", None)
+
+        def _compute_far_zone_tile() -> tuple[int, int, int, int] | None:
+            if not far_zone_boost or rh < 280 or rw < 320:
+                return None
+            if persp_on and callable(depth_fn):
+                samples: list[tuple[float, float, float]] = []
+                for v in (0.15, 0.50, 0.85):
+                    for u in (0.15, 0.50, 0.85):
+                        nx = roi_norm[0] + u * (roi_norm[2] - roi_norm[0])
+                        ny = roi_norm[1] + v * (roi_norm[3] - roi_norm[1])
+                        sc = float(depth_fn(ny, nx))
+                        samples.append((u, v, sc))
+                min_s = min(s[2] for s in samples)
+                max_s = max(s[2] for s in samples)
+                # 고층 급경사(76°~88°)처럼 원근 축소 차가 거의 없는 뷰에서는 중복 타일 추론 생략
+                if (max_s / max(0.2, min_s)) < 1.22:
+                    return None
+                # 가장 멀리 축소되는 방향(최소 depth_scale 영역)의 가중 중심으로 원거리 집중 줌 타일 배치
+                weights = [1.0 / max(0.15, s[2] ** 3) for s in samples]
+                wsum = sum(weights) or 1.0
+                cu = sum(s[0] * w for s, w in zip(samples, weights)) / wsum
+                cv = sum(s[1] * w for s, w in zip(samples, weights)) / wsum
+                tw = int(round(rw * 0.72))
+                th = int(round(rh * 0.54))
+                tx1 = max(0, min(rw - tw, int(round(cu * rw - tw * 0.5))))
+                ty1 = max(0, min(rh - th, int(round(cv * rh - th * 0.5))))
+                return (tx1, ty1, tx1 + tw, ty1 + th)
+            return (int(rw * 0.14), 0, int(rw * 0.86), int(rh * 0.52))
+
         tiles: list[tuple[int, int, int, int]] = []
+        far_tile = _compute_far_zone_tile()
         if preset == "accurate_960" and max(rw, rh) >= 480:
-            # 2-타일 오버랩 분할 + 비스듬한 뷰 원거리 상단 집중 타일
+            # 2-타일 오버랩 분할 + 소실점 원거리 집중 타일
             if rw >= rh:
                 mid = rw // 2
                 ov = int(rw * 0.12)
@@ -274,14 +306,13 @@ class VehicleONNXDetector:
                         (0, max(0, mid - ov), rw, rh),
                     ]
                 )
-            if far_zone_boost and rh >= 320:
-                tiles.append((int(rw * 0.15), 0, int(rw * 0.85), int(rh * 0.52)))
+            if far_tile is not None:
+                tiles.append(far_tile)
         else:
             # 전체 ROI 패스 (근거리·중거리 대형 버스/트럭이 타일 경계에서 잘리지 않도록 보존)
             tiles.append((0, 0, rw, rh))
-            # 비스듬히 내려다보는 뷰에서 작게 수렴하는 상단 원거리 진입로 고해상도 크롭 추가
-            if far_zone_boost and preset != "fast_640" and rh >= 320 and rw >= 400:
-                tiles.append((int(rw * 0.14), 0, int(rw * 0.86), int(rh * 0.52)))
+            if preset != "fast_640" and far_tile is not None:
+                tiles.append(far_tile)
 
         for tx1, ty1, tx2, ty2 in tiles:
             if (tx2 - tx1) < 64 or (ty2 - ty1) < 64:
@@ -304,7 +335,7 @@ class VehicleONNXDetector:
 
         # 동일 차량 멀티스케일 중복 박스 제거 (IoU + IoMin Agnostic NMS)
         keep = _nms_numpy(merged_boxes, merged_scores, iou_threshold)
-        persp_on = bool(getattr(homography, "enabled", False))
+        inv_fw = 1.0 / max(1.0, float(fw))
         inv_fh = 1.0 / max(1.0, float(fh))
 
         results: list[tuple[float, float, float, float, float, VehicleClassKey]] = []
@@ -312,10 +343,11 @@ class VehicleONNXDetector:
             bx = merged_boxes[i]
             bw = float(bx[2] - bx[0])
             bh = float(bx[3] - bx[1])
-            # 경사 원근 깊이 필터: 근거리 하단(ny > 0.82)의 초미세 노이즈 반점 제거, 원거리 상단 소형 차량은 보존
-            if persp_on:
+            # 2D 원근 깊이 필터: 근거리(depth_scale > 1.32)의 초미세 노이즈 반점만 제거, 모든 방향 원거리 소형 차량 보존
+            if persp_on and callable(depth_fn):
+                foot_nx = 0.5 * float(bx[0] + bx[2]) * inv_fw
                 foot_ny = float(bx[3]) * inv_fh
-                if foot_ny > 0.82 and (bw < 8.5 or bh < 8.5):
+                if float(depth_fn(foot_ny, foot_nx)) > 1.32 and (bw < 8.5 or bh < 8.5):
                     continue
             vkey = COCO_TO_VEHICLE.get(int(merged_coco[i]), "car")
             results.append(

@@ -64,7 +64,8 @@ def test_api_end_to_end_flow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         assert payload["health"]["camera_connected"] is True
         assert payload["health"]["app_version"] == expected_ver
         assert payload["health"]["perspective_enabled"] is True
-        assert 15.0 <= payload["health"]["camera_pitch_deg"] <= 72.0
+        assert 8.0 <= payload["health"]["camera_pitch_deg"] <= 88.5
+        assert "camera_roll_deg" in payload["health"]
         assert len(payload["health"]["perspective_quad"]) == 4
 
         # 5) 정지 스냅샷 JPEG 확인
@@ -73,7 +74,7 @@ def test_api_end_to_end_flow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         assert r_snap.headers["content-type"] == "image/jpeg"
         assert len(r_snap.content) > 2000
 
-        # 6) 비스듬한 대각선 각도 삼거리(3지) · 양방향 직선(2way) 프리셋 전환 후 사거리(4지) 복귀 검증
+        # 6) 다양한 카메라 각도(삼거리 대각선 · 양방향 직선 종방향+기울기 · 고층 역방향 사거리) 프리셋 전환 검증
         r_3w = client.post("/api/preset/3way", json={"camera_pitch_deg": 28.0, "camera_yaw_deg": -22.0})
         assert r_3w.status_code == 200
         cfg_3w = r_3w.json()["config"]
@@ -81,14 +82,29 @@ def test_api_end_to_end_flow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         assert cfg_3w["perspective"]["camera_pitch_deg"] == 28.0
         assert cfg_3w["perspective"]["camera_yaw_deg"] == -22.0
 
-        r_2w = client.post("/api/preset/2way", json={"camera_pitch_deg": 30.0, "camera_yaw_deg": -12.0})
+        r_2w = client.post(
+            "/api/preset/2way",
+            json={"camera_pitch_deg": 24.0, "camera_yaw_deg": -90.0, "camera_roll_deg": 10.0},
+        )
         assert r_2w.status_code == 200
         cfg_2w = r_2w.json()["config"]
         assert len(cfg_2w["gates"]) == 2
         assert cfg_2w["intersection_mode"] == "2way"
         assert cfg_2w["camera"]["simulator_layout"] == "2way"
-        assert cfg_2w["perspective"]["camera_pitch_deg"] == 30.0
-        assert cfg_2w["perspective"]["camera_yaw_deg"] == -12.0
+        assert cfg_2w["perspective"]["camera_pitch_deg"] == 24.0
+        assert cfg_2w["perspective"]["camera_yaw_deg"] == -90.0
+        assert cfg_2w["perspective"]["camera_roll_deg"] == 10.0
+
+        r_4w_steep = client.post(
+            "/api/preset/4way",
+            json={"camera_pitch_deg": 74.0, "camera_yaw_deg": 135.0, "camera_roll_deg": 0.0},
+        )
+        assert r_4w_steep.status_code == 200
+        cfg_4w_steep = r_4w_steep.json()["config"]
+        assert len(cfg_4w_steep["gates"]) == 4
+        assert cfg_4w_steep["perspective"]["camera_pitch_deg"] == 74.0
+        assert cfg_4w_steep["perspective"]["camera_yaw_deg"] == 135.0
+        assert cfg_4w_steep["perspective"]["camera_roll_deg"] == 0.0
 
         r_4w = client.post("/api/preset/4way", json={"camera_pitch_deg": 32.0, "camera_yaw_deg": -8.0})
         assert r_4w.status_code == 200

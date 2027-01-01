@@ -20,7 +20,7 @@
         <div class="title-row">
           <span class="status-dot" id="conn-dot" title="실시간 서버 연결 상태"></span>
           <h1 class="app-title">교차로 다방향 교통량 관제 시스템</h1>
-          <button type="button" class="version-badge mono" id="btn-version-badge" title="버전 및 자동 업데이트 관리 열기">v1.4.0</button>
+          <button type="button" class="version-badge mono" id="btn-version-badge" title="버전 및 자동 업데이트 관리 열기">v1.5.0</button>
         </div>
         <p class="app-subtitle" id="active-session-label">세션 로딩 중...</p>
       </div>
@@ -66,8 +66,8 @@
             <span class="res-meta mono" id="video-meta-text">1280×720 · 추적 0대 · 교차로 내부 0대</span>
           </div>
           <div class="toolbar-right">
-            <button type="button" class="btn btn-chip" id="btn-preset-4way" title="비스듬히 내려다보는 카메라 각도에 맞춘 사거리 원근 게이트 자동 배치">사거리(4지) 원근 배치</button>
-            <button type="button" class="btn btn-chip" id="btn-preset-3way" title="비스듬히 내려다보는 카메라 각도에 맞춘 삼거리 원근 게이트 자동 배치">삼거리(3지) 원근 배치</button>
+            <button type="button" class="btn btn-chip" id="btn-preset-4way" title="현재 카메라 각도에 맞춘 사거리 원근 게이트 자동 배치">사거리(4지) 원근 배치</button>
+            <button type="button" class="btn btn-chip" id="btn-preset-3way" title="현재 카메라 각도에 맞춘 삼거리 원근 게이트 자동 배치">삼거리(3지) 원근 배치</button>
             <button type="button" class="btn btn-chip" id="btn-preset-2way" title="양방향 교행 일직선 도로의 진입·진출 원근 게이트 자동 배치">양방향 직선 원근 배치</button>
             <button type="button" class="btn btn-accent-outline" id="btn-toggle-edit">게이트·원근 편집</button>
           </div>
@@ -76,10 +76,10 @@
         <!-- 편집 모드 전용 안내 바 -->
         <div class="edit-banner hidden" id="edit-mode-banner">
           <div class="edit-banner-text">
-            <strong>원근·게이트 편집:</strong> 도로 정지선 게이트(원형 핸들)와 교차로 4모서리 원근 지면 기준점(청록 마름모 P1~P4)을 드래그해 비스듬한 카메라 각도에 맞추세요.
+            <strong>원근·게이트 편집:</strong> 도로 정지선 게이트(원형 핸들)와 교차로 4모서리 원근 지면 기준점(청록 마름모 P1~P4)을 드래그해 설치된 카메라 각도에 맞추세요.
           </div>
           <div class="edit-banner-controls">
-            <button type="button" class="btn btn-chip" id="btn-reset-quad" title="카메라 부각·방위각 기준으로 4점 원근 사각형 자동 정렬">원근 기준점 자동 맞춤</button>
+            <button type="button" class="btn btn-chip" id="btn-reset-quad" title="카메라 부각·방위각·기울기 기준으로 4점 원근 사각형 자동 정렬">원근 기준점 자동 맞춤</button>
             <button type="button" class="btn btn-chip" id="btn-add-gate">+ 도로 게이트 추가</button>
             <button type="button" class="btn btn-primary btn-sm" id="btn-save-gates">위치 저장 적용</button>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-gates">취소</button>
@@ -306,44 +306,54 @@
 
             <hr class="divider" />
 
-            <!-- 비스듬히 내려다보는 경사 카메라(Oblique View) 원근·접지점 보정 -->
-            <div class="persp-subbox" aria-label="경사 카메라 원근 호모그래피 보정">
+            <!-- 전방위 다각도 카메라(저각·종방향·대각선·역방향·고층·Roll) 원근·접지점 보정 -->
+            <div class="persp-subbox" aria-label="전방위 다각도 카메라 원근 호모그래피 보정">
               <div class="persp-head">
-                <strong style="font-size:12.5px;color:#f1f5f9">경사 조망(비스듬히 내려다보는 뷰) 원근 보정</strong>
+                <strong style="font-size:12.5px;color:#f1f5f9">전방위 다각도 카메라 원근 보정</strong>
                 <span class="persp-badge mono" id="lbl-persp-summary">부각 32° · 방위각 -8°</span>
               </div>
 
               <div class="angle-chip-row" role="group" aria-label="카메라 조망 각도 빠른 프리셋">
-                <button type="button" class="angle-chip" data-pitch="32" data-yaw="-8">표준 고지대 (32°·-8°)</button>
-                <button type="button" class="angle-chip" data-pitch="30" data-yaw="-24">좌측 대각선 (30°·-24°)</button>
-                <button type="button" class="angle-chip" data-pitch="30" data-yaw="24">우측 대각선 (30°·+24°)</button>
-                <button type="button" class="angle-chip" data-pitch="22" data-yaw="-6">낮은 원거리 (22°·-6°)</button>
+                <button type="button" class="angle-chip" data-pitch="32" data-yaw="-8" data-roll="0">표준 고지대 (32°·-8°)</button>
+                <button type="button" class="angle-chip" data-pitch="15" data-yaw="-6" data-roll="0">낮은 폴대·육교 (15°·-6°)</button>
+                <button type="button" class="angle-chip" data-pitch="28" data-yaw="-45" data-roll="0">좌측 코너 대각 (28°·-45°)</button>
+                <button type="button" class="angle-chip" data-pitch="28" data-yaw="45" data-roll="0">우측 코너 대각 (28°·+45°)</button>
+                <button type="button" class="angle-chip" data-pitch="24" data-yaw="-90" data-roll="0">도로 정면 종방향 (24°·-90°)</button>
+                <button type="button" class="angle-chip" data-pitch="30" data-yaw="165" data-roll="0">반대편 역방향 (30°·+165°)</button>
+                <button type="button" class="angle-chip" data-pitch="74" data-yaw="0" data-roll="0">고층 급경사 (74°·0°)</button>
+                <button type="button" class="angle-chip" data-pitch="26" data-yaw="-18" data-roll="12">기울어진 거치대 (26°·-18°·+12°)</button>
               </div>
 
               <div class="field-row">
                 <div class="field-group">
                   <label for="inp-cam-pitch">내려다보는 부각 (Pitch: <span id="lbl-pitch-val" class="mono">32°</span>)</label>
-                  <input type="range" id="inp-cam-pitch" min="16" max="68" step="1" value="32" />
+                  <input type="range" id="inp-cam-pitch" min="10" max="86" step="1" value="32" />
                 </div>
                 <div class="field-group">
-                  <label for="inp-cam-yaw">대각선 방위각 (Yaw: <span id="lbl-yaw-val" class="mono">-8°</span>)</label>
-                  <input type="range" id="inp-cam-yaw" min="-50" max="50" step="1" value="-8" />
+                  <label for="inp-cam-yaw">전방위 방위각 (Yaw 360°: <span id="lbl-yaw-val" class="mono">-8°</span>)</label>
+                  <input type="range" id="inp-cam-yaw" min="-180" max="180" step="1" value="-8" />
                 </div>
               </div>
 
-              <div class="field-group">
-                <label for="inp-ground-anchor">차량 하단 타이어 접지점 비율 (<span id="lbl-anchor-val" class="mono">0.86</span> · 대형버스 3D 높이 시차 제거)</label>
-                <input type="range" id="inp-ground-anchor" min="0.68" max="0.95" step="0.01" value="0.86" />
+              <div class="field-row">
+                <div class="field-group">
+                  <label for="inp-cam-roll">수평 기울기 (Roll: <span id="lbl-roll-val" class="mono">0°</span>)</label>
+                  <input type="range" id="inp-cam-roll" min="-25" max="25" step="1" value="0" />
+                </div>
+                <div class="field-group">
+                  <label for="inp-ground-anchor">타이어 접지점 비율 (<span id="lbl-anchor-val" class="mono">0.84</span>)</label>
+                  <input type="range" id="inp-ground-anchor" min="0.52" max="0.95" step="0.01" value="0.84" />
+                </div>
               </div>
 
               <div class="field-group">
                 <label class="checkbox-label">
                   <input type="checkbox" id="chk-persp-enabled" checked />
-                  <span>4점 호모그래피 지면 원근 보정 활성화 (경사·대각선 촬영 왜곡 제거 후 진입/진출·회전각 판정)</span>
+                  <span>4점 호모그래피 지면 원근 보정 활성화 (저각·360°·Roll 왜곡 제거 후 진입/진출·회전각 판정)</span>
                 </label>
                 <label class="checkbox-label">
                   <input type="checkbox" id="chk-far-boost" checked />
-                  <span>원거리 상단 진입로 고해상도 집중 검출 (비스듬한 뷰 상단에 작게 수렴하는 차량 2배 정밀 검출)</span>
+                  <span>소실점 원거리 진입로 자동 집중 검출 (방위각 방향에 맞춰 원거리 소형 차량 2배 정밀 검출)</span>
                 </label>
                 <label class="checkbox-label">
                   <input type="checkbox" id="chk-show-grid" checked />

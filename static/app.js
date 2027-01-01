@@ -116,6 +116,8 @@
     lblPitchVal: document.getElementById("lbl-pitch-val"),
     inpCamYaw: document.getElementById("inp-cam-yaw"),
     lblYawVal: document.getElementById("lbl-yaw-val"),
+    inpCamRoll: document.getElementById("inp-cam-roll"),
+    lblRollVal: document.getElementById("lbl-roll-val"),
     inpGroundAnchor: document.getElementById("inp-ground-anchor"),
     lblAnchorVal: document.getElementById("lbl-anchor-val"),
     chkPerspEnabled: document.getElementById("chk-persp-enabled"),
@@ -138,6 +140,26 @@
     if (mode === "3way") return "삼거리(3지)";
     if (mode === "4way") return "사거리(4지)";
     return "사용자 지정";
+  }
+
+  function recommendedAnchorY(pitchDeg) {
+    const rad = (Math.max(8, Math.min(88.5, Number(pitchDeg) || 32)) * Math.PI) / 180;
+    const anchor = 1.0 - (0.5 * Math.sin(rad)) / (Math.sin(rad) + 1.35 * Math.cos(rad));
+    return Math.max(0.52, Math.min(0.95, anchor));
+  }
+
+  function formatSignedDeg(v) {
+    const n = Math.round(Number(v) || 0);
+    return `${n > 0 ? "+" : ""}${n}°`;
+  }
+
+  function formatAngleSummary(pitch, yaw, roll) {
+    const p = Math.round(Number(pitch) || 32);
+    const y = formatSignedDeg(yaw);
+    const r = Math.round(Number(roll) || 0);
+    return Math.abs(r) >= 1
+      ? `부각 ${p}° · 방위각 ${y} · 기울기 ${formatSignedDeg(r)}`
+      : `부각 ${p}° · 방위각 ${y}`;
   }
 
   let toastTimer = null;
@@ -181,7 +203,8 @@
     const persp = cfg.perspective || {};
     const pitch = Math.round(persp.camera_pitch_deg ?? 32);
     const yaw = Math.round(persp.camera_yaw_deg ?? -8);
-    const anchor = Number(persp.ground_anchor_y ?? 0.86);
+    const roll = Math.round(persp.camera_roll_deg ?? 0);
+    const anchor = Number(persp.ground_anchor_y ?? recommendedAnchorY(pitch));
 
     if (!state.editMode) {
       state.draftGates = JSON.parse(JSON.stringify(cfg.gates || []));
@@ -191,7 +214,7 @@
       state.quadManuallyEdited = !Boolean(persp.auto_quad_from_gates ?? true);
     }
     const modeKo = modeLabelKo(cfg.intersection_mode);
-    el.sessionLabel.textContent = `활성 세션: ${cfg.session_name} · ${modeKo} · 경사 뷰(부각 ${pitch}° / 방위각 ${yaw}°)`;
+    el.sessionLabel.textContent = `활성 세션: ${cfg.session_name} · ${modeKo} · 다각도 뷰(${formatAngleSummary(pitch, yaw, roll)})`;
 
     // 폼 동기화
     el.inpSessionName.value = cfg.session_name || "";
@@ -215,10 +238,14 @@
     }
     if (el.inpCamYaw) {
       el.inpCamYaw.value = String(yaw);
-      el.lblYawVal.textContent = `${yaw > 0 ? "+" : ""}${yaw}°`;
+      el.lblYawVal.textContent = formatSignedDeg(yaw);
+    }
+    if (el.inpCamRoll) {
+      el.inpCamRoll.value = String(roll);
+      el.lblRollVal.textContent = formatSignedDeg(roll);
     }
     if (el.lblPerspSummary) {
-      el.lblPerspSummary.textContent = `부각 ${pitch}° · 방위각 ${yaw > 0 ? "+" : ""}${yaw}°`;
+      el.lblPerspSummary.textContent = formatAngleSummary(pitch, yaw, roll);
     }
     if (el.inpGroundAnchor) {
       el.inpGroundAnchor.value = anchor.toFixed(2);
@@ -622,10 +649,11 @@
       ctx.lineWidth = state.editMode ? 2.0 : 1.2;
       ctx.stroke();
 
-      // 경사 뷰 각도 HUD 태그 (북측 도로 배지와 겹치지 않도록 우측 상단 배치)
+      // 다각도 뷰 HUD 태그 (북측 도로 배지와 겹치지 않도록 우측 상단 배치)
       const pDeg = Math.round((state.health && state.health.camera_pitch_deg) ?? perspCfg.camera_pitch_deg ?? 32);
       const yDeg = Math.round((state.health && state.health.camera_yaw_deg) ?? perspCfg.camera_yaw_deg ?? -8);
-      const hudTxt = `경사 조망 지면 보정 · 부각 ${pDeg}° / 방위각 ${yDeg > 0 ? "+" : ""}${yDeg}°`;
+      const rDeg = Math.round((state.health && state.health.camera_roll_deg) ?? perspCfg.camera_roll_deg ?? 0);
+      const hudTxt = `다각도 지면 보정 · ${formatAngleSummary(pDeg, yDeg, rDeg)}`;
       ctx.font = "600 11px Pretendard, 'Malgun Gothic', sans-serif";
       const htw = ctx.measureText(hudTxt).width;
       const roiRight = effRoi ? effRoi[2] * w : w - 12;
@@ -663,7 +691,7 @@
       ctx.fill();
     }
 
-    // 3) 각 게이트 선분, 교차로 진입 방향 화살표, 실시간 진입/진출 배지 렌더링
+    // 3) 각 게이트 선분, 교차로 진입 방향 법선 화살표, 실시간 진입/진출 배지 렌더링
     const gateTotals = (state.summary && state.summary.gate_totals) || {};
 
     gates.forEach((g) => {
@@ -692,11 +720,25 @@
       ctx.lineCap = "round";
       ctx.stroke();
 
-      const vx = cx - mx;
-      const vy = cy - my;
-      const vlen = Math.hypot(vx, vy) || 1;
-      const ux = vx / vlen;
-      const uy = vy / vlen;
+      // 게이트 선분에 수직이며 교차로 중심(cx, cy)을 향하는 내향 법선 화살표
+      const sdx = x2 - x1;
+      const sdy = y2 - y1;
+      const slen = Math.hypot(sdx, sdy);
+      let ux, uy;
+      if (slen > 4) {
+        ux = -sdy / slen;
+        uy = sdx / slen;
+        if (ux * (cx - mx) + uy * (cy - my) < 0) {
+          ux = -ux;
+          uy = -uy;
+        }
+      } else {
+        const vx = cx - mx;
+        const vy = cy - my;
+        const vlen = Math.hypot(vx, vy) || 1;
+        ux = vx / vlen;
+        uy = vy / vlen;
+      }
       const ax = mx + ux * 20;
       const ay = my + uy * 20;
 
@@ -749,7 +791,7 @@
 
     // 4) 편집 모드: 4개 원근 지면 기준점(청록 마름모 P1~P4) 핸들 렌더링
     if (state.editMode && Array.isArray(state.draftQuad) && state.draftQuad.length === 4) {
-      const qLabels = ["P1 원거리좌", "P2 원거리우", "P3 근거리우", "P4 근거리좌"];
+      const qLabels = ["P1 지면기준1", "P2 지면기준2", "P3 지면기준3", "P4 지면기준4"];
       state.draftQuad.forEach((pt, idx) => {
         const qx = pt[0] * w;
         const qy = pt[1] * h;
@@ -768,7 +810,7 @@
 
         ctx.font = "700 10.5px sans-serif";
         ctx.fillStyle = "#5eead4";
-        ctx.fillText(qLabels[idx], Math.min(w - 68, Math.max(6, qx + 11)), Math.max(14, qy + 4));
+        ctx.fillText(qLabels[idx], Math.min(w - 72, Math.max(6, qx + 11)), Math.max(14, qy + 4));
       });
     }
 
@@ -1028,9 +1070,8 @@
       applyConfigToState(res.config);
       const p = Math.round(res.config.perspective.camera_pitch_deg);
       const y = Math.round(res.config.perspective.camera_yaw_deg);
-      showToast(
-        `${modeLabelKo(mode)} 경사 원근 배치 적용 (부각 ${p}° · 방위각 ${y > 0 ? "+" : ""}${y}°)`
-      );
+      const r = Math.round(res.config.perspective.camera_roll_deg ?? 0);
+      showToast(`${modeLabelKo(mode)} 원근 배치 적용 (${formatAngleSummary(p, y, r)})`);
     } catch (err) {
       showToast(`프리셋 적용 오류: ${err.message}`);
     }
@@ -1045,31 +1086,49 @@
     chip.addEventListener("click", () => {
       const pitch = Number(chip.dataset.pitch || 32);
       const yaw = Number(chip.dataset.yaw || -8);
+      const roll = Number(chip.dataset.roll || 0);
       if (el.inpCamPitch) {
         el.inpCamPitch.value = String(pitch);
         el.lblPitchVal.textContent = `${pitch}°`;
       }
       if (el.inpCamYaw) {
         el.inpCamYaw.value = String(yaw);
-        el.lblYawVal.textContent = `${yaw > 0 ? "+" : ""}${yaw}°`;
+        el.lblYawVal.textContent = formatSignedDeg(yaw);
+      }
+      if (el.inpCamRoll) {
+        el.inpCamRoll.value = String(roll);
+        el.lblRollVal.textContent = formatSignedDeg(roll);
+      }
+      if (el.lblPerspSummary) {
+        el.lblPerspSummary.textContent = formatAngleSummary(pitch, yaw, roll);
       }
       const currMode =
         state.config && ["2way", "3way", "4way"].includes(state.config.intersection_mode)
           ? state.config.intersection_mode
           : "4way";
-      applyPreset(currMode, { camera_pitch_deg: pitch, camera_yaw_deg: yaw });
+      applyPreset(currMode, {
+        camera_pitch_deg: pitch,
+        camera_yaw_deg: yaw,
+        camera_roll_deg: roll,
+      });
     });
   });
+
+  function updateAngleSummaryLabels() {
+    const p = Number(el.inpCamPitch ? el.inpCamPitch.value : 32);
+    const y = Number(el.inpCamYaw ? el.inpCamYaw.value : -8);
+    const r = Number(el.inpCamRoll ? el.inpCamRoll.value : 0);
+    if (el.lblPerspSummary) {
+      el.lblPerspSummary.textContent = formatAngleSummary(p, y, r);
+    }
+  }
 
   if (el.inpCamPitch) {
     el.inpCamPitch.addEventListener("input", () => {
       const p = Number(el.inpCamPitch.value);
-      const y = Number(el.inpCamYaw ? el.inpCamYaw.value : -8);
       el.lblPitchVal.textContent = `${p}°`;
-      if (el.lblPerspSummary) {
-        el.lblPerspSummary.textContent = `부각 ${p}° · 방위각 ${y > 0 ? "+" : ""}${y}°`;
-      }
-      const recAnchor = Math.max(0.74, Math.min(0.93, 0.96 - 0.003 * p));
+      updateAngleSummaryLabels();
+      const recAnchor = recommendedAnchorY(p);
       if (el.inpGroundAnchor) {
         el.inpGroundAnchor.value = recAnchor.toFixed(2);
         el.lblAnchorVal.textContent = recAnchor.toFixed(2);
@@ -1079,12 +1138,15 @@
 
   if (el.inpCamYaw) {
     el.inpCamYaw.addEventListener("input", () => {
-      const p = Number(el.inpCamPitch ? el.inpCamPitch.value : 32);
-      const y = Number(el.inpCamYaw.value);
-      el.lblYawVal.textContent = `${y > 0 ? "+" : ""}${y}°`;
-      if (el.lblPerspSummary) {
-        el.lblPerspSummary.textContent = `부각 ${p}° · 방위각 ${y > 0 ? "+" : ""}${y}°`;
-      }
+      el.lblYawVal.textContent = formatSignedDeg(el.inpCamYaw.value);
+      updateAngleSummaryLabels();
+    });
+  }
+
+  if (el.inpCamRoll) {
+    el.inpCamRoll.addEventListener("input", () => {
+      el.lblRollVal.textContent = formatSignedDeg(el.inpCamRoll.value);
+      updateAngleSummaryLabels();
     });
   }
 
@@ -1183,7 +1245,7 @@
       if (!res.ok) throw new Error(await res.text());
       const payload = await res.json();
       applyConfigToState(payload.config);
-      showToast("동영상 업로드 완료 — 실제 YOLOv8 ONNX 경사 원근 분석을 시작합니다.");
+      showToast("동영상 업로드 완료 — 실제 YOLOv8 ONNX 다각도 원근 분석을 시작합니다.");
     } catch (err) {
       showToast(`업로드 오류: ${err.message}`);
     } finally {
@@ -1201,8 +1263,10 @@
 
     const prevPitch = Number((nextCfg.perspective && nextCfg.perspective.camera_pitch_deg) ?? 32);
     const prevYaw = Number((nextCfg.perspective && nextCfg.perspective.camera_yaw_deg) ?? -8);
+    const prevRoll = Number((nextCfg.perspective && nextCfg.perspective.camera_roll_deg) ?? 0);
     const nextPitch = Number(el.inpCamPitch ? el.inpCamPitch.value : 32);
     const nextYaw = Number(el.inpCamYaw ? el.inpCamYaw.value : -8);
+    const nextRoll = Number(el.inpCamRoll ? el.inpCamRoll.value : 0);
 
     nextCfg.session_name = el.inpSessionName.value.trim() || "교차로 교통량 조사 #1";
     nextCfg.camera.source_type = el.selSourceType.value;
@@ -1216,12 +1280,16 @@
     nextCfg.camera.simulator_density = el.selSimDensity.value;
     nextCfg.camera.simulator_pitch_deg = nextPitch;
     nextCfg.camera.simulator_yaw_deg = nextYaw;
+    nextCfg.camera.simulator_roll_deg = nextRoll;
 
     nextCfg.perspective = nextCfg.perspective || {};
     nextCfg.perspective.enabled = el.chkPerspEnabled ? el.chkPerspEnabled.checked : true;
     nextCfg.perspective.camera_pitch_deg = nextPitch;
     nextCfg.perspective.camera_yaw_deg = nextYaw;
-    nextCfg.perspective.ground_anchor_y = Number(el.inpGroundAnchor ? el.inpGroundAnchor.value : 0.86);
+    nextCfg.perspective.camera_roll_deg = nextRoll;
+    nextCfg.perspective.ground_anchor_y = Number(
+      el.inpGroundAnchor ? el.inpGroundAnchor.value : recommendedAnchorY(nextPitch)
+    );
     nextCfg.perspective.far_zone_boost = el.chkFarBoost ? el.chkFarBoost.checked : true;
     nextCfg.perspective.show_ground_grid = el.chkShowGrid ? el.chkShowGrid.checked : true;
 
@@ -1233,8 +1301,11 @@
     nextCfg.roi.enabled = el.chkRoiAuto.checked;
     nextCfg.roi.auto_from_gates = el.chkRoiAuto.checked;
 
-    // 시뮬레이터 모드에서 부각·방위각 또는 레이아웃 변경 시 정지선 게이트도 원근 각도에 맞춰 동기화
-    const angleChanged = Math.abs(prevPitch - nextPitch) >= 0.5 || Math.abs(prevYaw - nextYaw) >= 0.5;
+    // 시뮬레이터 모드에서 부각·방위각·수평 기울기 또는 레이아웃 변경 시 정지선 게이트도 원근 각도에 맞춰 동기화
+    const angleChanged =
+      Math.abs(prevPitch - nextPitch) >= 0.5 ||
+      Math.abs(prevYaw - nextYaw) >= 0.5 ||
+      Math.abs(prevRoll - nextRoll) >= 0.5;
     const simLayoutChanged =
       nextCfg.camera.source_type === "simulator" &&
       nextCfg.intersection_mode !== nextCfg.camera.simulator_layout;
@@ -1247,11 +1318,15 @@
       if (nextCfg.camera.source_type === "simulator" && (angleChanged || simLayoutChanged)) {
         res = await fetchJson(`/api/preset/${nextCfg.camera.simulator_layout}`, {
           method: "POST",
-          body: JSON.stringify({ camera_pitch_deg: nextPitch, camera_yaw_deg: nextYaw }),
+          body: JSON.stringify({
+            camera_pitch_deg: nextPitch,
+            camera_yaw_deg: nextYaw,
+            camera_roll_deg: nextRoll,
+          }),
         });
       }
       applyConfigToState(res.config);
-      showToast("경사 카메라 원근 보정 및 검출 설정이 즉시 적용되었습니다.");
+      showToast("다각도 카메라 원근 보정 및 검출 설정이 즉시 적용되었습니다.");
     } catch (err) {
       showToast(`설정 적용 실패: ${err.message}`);
     }

@@ -362,3 +362,137 @@ def test_2way_bidirectional_straight_road_oblique_counting() -> None:
     assert all(e.movement_type == "straight" for e in we_events + ew_events)
 
 
+def test_diverse_camera_angles_360_yaw_low_high_pitch_and_roll_invariance() -> None:
+    """저각(12°)~고층(82°), 360° 전방위 방위각(±90° 종방향·+165° 역방향), Roll 기울기(+16°), 반시계 수동 사각형까지 O-D 분류 불변성 검증."""
+    from app.models import PerspectiveConfig, default_perspective_quad
+
+    expected_4way = {
+        "N->S": "straight", "N->E": "left", "N->W": "right", "N->N": "uturn",
+        "E->W": "straight", "E->S": "left", "E->N": "right", "E->E": "uturn",
+        "S->N": "straight", "S->W": "left", "S->E": "right", "S->S": "uturn",
+        "W->E": "straight", "W->N": "left", "W->S": "right", "W->W": "uturn",
+    }
+    expected_3way = {
+        "W->E": "straight", "E->W": "straight",
+        "W->S": "right", "E->S": "left",
+        "S->W": "left", "S->E": "right", "S->S": "uturn",
+    }
+    expected_2way = {
+        "W->E": "straight", "E->W": "straight",
+        "W->W": "uturn", "E->E": "uturn",
+    }
+
+    angles = [
+        (12.0, -10.0, 0.0),   # 매우 낮은 폴대·노변 시점
+        (26.0, -48.0, 0.0),   # 좌측 코너 대각선
+        (26.0, 52.0, 0.0),    # 우측 코너 대각선
+        (24.0, -90.0, 0.0),   # 도로 정면 종방향 (서->동 정면 주시)
+        (24.0, 90.0, 0.0),    # 도로 반대 종방향 (동->서 정면 주시)
+        (28.0, 165.0, 0.0),   # 180° 반대편 역방향 촬영
+        (82.0, 15.0, 0.0),    # 고층 건물 급경사 준수직 뷰
+        (26.0, -20.0, 16.0),  # 수평 기울어진 거치대(Roll +16°)
+    ]
+
+    for pitch, yaw, roll in angles:
+        quad = default_perspective_quad(pitch, yaw, roll)
+        for mode, expected in (("4way", expected_4way), ("3way", expected_3way), ("2way", expected_2way)):
+            gates = default_gates_for_mode(mode, pitch_deg=pitch, yaw_deg=yaw, roll_deg=roll)
+            cfg = SystemConfig(
+                intersection_mode=mode,
+                gates=gates,
+                perspective=PerspectiveConfig(
+                    enabled=True,
+                    camera_pitch_deg=pitch,
+                    camera_yaw_deg=yaw,
+                    camera_roll_deg=roll,
+                    quad=quad,
+                    auto_quad_from_gates=False,
+                ),
+            )
+            counter = IntersectionCounter(cfg)
+            for route_key, exp_mv in expected.items():
+                e_in, e_out = route_key.split("->")
+                assert counter.classify_movement(e_in, e_out) == exp_mv, (
+                    f"Angle ({pitch}, {yaw}, {roll}) mode={mode} route={route_key} failed"
+                )
+
+    # 사용자가 수동 4점 사각형을 반시계방향(거울 반전 순서)으로 입력해도 자동 정규화되어 좌/우회전이 뒤집히지 않는지 검증
+    base_quad = default_perspective_quad(28.0, -45.0, 0.0)
+    ccw_quad = [base_quad[0], base_quad[3], base_quad[2], base_quad[1]]
+    cfg_ccw = SystemConfig(
+        intersection_mode="4way",
+        gates=default_gates_for_mode("4way", pitch_deg=28.0, yaw_deg=-45.0, roll_deg=0.0),
+        perspective=PerspectiveConfig(
+            enabled=True,
+            camera_pitch_deg=28.0,
+            camera_yaw_deg=-45.0,
+            quad=ccw_quad,
+            auto_quad_from_gates=False,
+        ),
+    )
+    counter_ccw = IntersectionCounter(cfg_ccw)
+    for route_key, exp_mv in expected_4way.items():
+        e_in, e_out = route_key.split("->")
+        assert counter_ccw.classify_movement(e_in, e_out) == exp_mv
+
+
+def test_end_to_end_simulator_counting_across_diverse_angles() -> None:
+    """저각·종방향(-90°)·역방향 기울어짐(+145°/Roll+12°)·고층 급경사(76°) 전 시나리오에서 3D 시뮬레이터->추적->카운팅 종단간 정상 작동 검증."""
+    from app.models import PerspectiveConfig, default_perspective_quad
+    from app.perspective import recommended_ground_anchor_y
+    from app.simulator import IntersectionSimulator
+
+    scenarios = [
+        (15.0, -12.0, 0.0, "4way"),   # 낮은 폴대·육교 사거리
+        (24.0, -90.0, 0.0, "2way"),   # 도로 정면 종방향 양방향 직선 도로
+        (28.0, 145.0, 12.0, "3way"),  # 역방향 + 수평 기울어진 삼거리
+        (76.0, 35.0, 0.0, "4way"),    # 고층 건물 급경사 사거리
+    ]
+
+    for idx, (pitch, yaw, roll, mode) in enumerate(scenarios):
+        sim = IntersectionSimulator(
+            width=1280,
+            height=720,
+            layout=mode,
+            density="high",
+            pitch_deg=pitch,
+            yaw_deg=yaw,
+            roll_deg=roll,
+            seed=100 + idx,
+        )
+        anchor = recommended_ground_anchor_y(pitch)
+        cfg = SystemConfig(
+            intersection_mode=mode,
+            gates=default_gates_for_mode(mode, pitch_deg=pitch, yaw_deg=yaw, roll_deg=roll),
+            perspective=PerspectiveConfig(
+                enabled=True,
+                camera_pitch_deg=pitch,
+                camera_yaw_deg=yaw,
+                camera_roll_deg=roll,
+                ground_anchor_y=anchor,
+                quad=default_perspective_quad(pitch, yaw, roll),
+            ),
+        )
+        counter = IntersectionCounter(cfg)
+        tracker = ByteTracker(
+            min_hits=2,
+            ground_anchor_y=anchor,
+            homography=counter.homography,
+            camera_roll_deg=roll,
+        )
+
+        events = []
+        sim_ts = 1_740_000_000.0 + idx * 1000.0
+        for _ in range(180):
+            sim_ts += 0.09
+            frame, dets = sim.step(dt_override=0.09)
+            assert frame.shape == (720, 1280, 3)
+            confirmed = tracker.update(dets, timestamp=sim_ts, frame_w=1280, frame_h=720)
+            events.extend(counter.process_tracks(confirmed, tracker.all_known_ids, 1280, 720, sim_ts))
+
+        assert len(events) >= 3, (
+            f"Scenario ({pitch}, {yaw}, {roll}, {mode}) produced only {len(events)} events"
+        )
+
+
+

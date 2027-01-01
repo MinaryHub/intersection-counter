@@ -131,6 +131,7 @@ class IntersectionCounter:
                 gates,
                 pitch_deg=p_cfg.camera_pitch_deg,
                 yaw_deg=p_cfg.camera_yaw_deg,
+                roll_deg=p_cfg.camera_roll_deg,
             )
             if p_cfg.auto_quad_from_gates
             else p_cfg.quad
@@ -140,6 +141,7 @@ class IntersectionCounter:
             enabled=p_cfg.enabled,
             pitch_deg=p_cfg.camera_pitch_deg,
             yaw_deg=p_cfg.camera_yaw_deg,
+            roll_deg=p_cfg.camera_roll_deg,
         )
         self.effective_quad = self.homography.quad
         self.ground_grid_lines = (
@@ -262,7 +264,7 @@ class IntersectionCounter:
         frame_h: int,
         timestamp: float,
     ) -> list[PassageEvent]:
-        """차량 하단 타이어 접지점 궤적과 호모그래피 지면 방향 벡터로 교차로 통과 이벤트를 판정한다."""
+        """차량 하단 타이어 접지점 궤적과 호모그래피 지면 게이트 법선 벡터로 교차로 통과 이벤트를 판정한다."""
         gates = [g for g in self._config.gates if g.enabled]
         if not gates:
             return []
@@ -270,14 +272,33 @@ class IntersectionCounter:
         gate_by_id: dict[str, GateConfig] = {g.id: g for g in gates}
         gcx, gcy = self.ground_centroid
         anchor_y = self._config.perspective.ground_anchor_y
+        roll_deg = self._config.perspective.camera_roll_deg
         events: list[PassageEvent] = []
+
+        # 각 게이트 선분의 지면 평면 기준 내향 단위 법선 벡터 사전 계산 (비대칭·곡선·사선 게이트 정확 판정)
+        gate_inward_normals: dict[str, tuple[float, float]] = {}
+        for g in gates:
+            gp1_g = self.homography.img_to_ground(g.p1[0], g.p1[1])
+            gp2_g = self.homography.img_to_ground(g.p2[0], g.p2[1])
+            gm_g = (0.5 * (gp1_g[0] + gp2_g[0]), 0.5 * (gp1_g[1] + gp2_g[1]))
+            to_c = (gcx - gm_g[0], gcy - gm_g[1])
+            sx, sy = gp2_g[0] - gp1_g[0], gp2_g[1] - gp1_g[1]
+            slen = math.hypot(sx, sy)
+            if slen > 1e-6:
+                nx_g, ny_g = -sy / slen, sx / slen
+                if nx_g * to_c[0] + ny_g * to_c[1] < 0.0:
+                    nx_g, ny_g = -nx_g, -ny_g
+                gate_inward_normals[g.id] = (nx_g, ny_g)
+            else:
+                clen = max(1e-6, math.hypot(to_c[0], to_c[1]))
+                gate_inward_normals[g.id] = (to_c[0] / clen, to_c[1] / clen)
 
         for tr in confirmed_tracks:
             tid = tr.track_id
             if tid in self._counted_lru:
                 continue
 
-            curr_pt = tr.ground_point_norm(frame_w, frame_h, anchor_y)
+            curr_pt = tr.ground_point_norm(frame_w, frame_h, anchor_y, roll_deg)
             st = self._states.get(tid)
             if st is None:
                 if tr.trail:
@@ -305,18 +326,15 @@ class IntersectionCounter:
             g_move_dx = curr_gpt[0] - prev_gpt[0]
             g_move_dy = curr_gpt[1] - prev_gpt[1]
 
-            # 1차 패스: 사영 불변인 선분 교차 검사 후, 보정된 지면 평면 위에서 진입(Inward) 여부 판정
+            # 1차 패스: 사영 불변인 선분 교차 검사 후, 보정된 지면 평면의 게이트 내향 법선으로 진입(Inward) 판정
             crossed_gates: list[tuple[GateConfig, float]] = []
             for g in gates:
                 gp1 = (g.p1[0], g.p1[1])
                 gp2 = (g.p2[0], g.p2[1])
                 if not _segments_intersect(prev_pt, curr_pt, gp1, gp2):
                     continue
-                g_mid_ground = self.homography.img_to_ground(
-                    0.5 * (gp1[0] + gp2[0]),
-                    0.5 * (gp1[1] + gp2[1]),
-                )
-                dot_inward = g_move_dx * (gcx - g_mid_ground[0]) + g_move_dy * (gcy - g_mid_ground[1])
+                n_in = gate_inward_normals[g.id]
+                dot_inward = g_move_dx * n_in[0] + g_move_dy * n_in[1]
                 crossed_gates.append((g, dot_inward))
                 if dot_inward > 0 and st.entry_gate_id is None:
                     st.entry_gate_id = g.id

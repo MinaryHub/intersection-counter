@@ -13,7 +13,7 @@
       <div>
         <div class="m-title-row">
           <h1 class="m-title">교차로 다방향 카운터</h1>
-          <span class="m-ver mono" id="lbl-app-ver">v1.2.0</span>
+          <span class="m-ver mono" id="lbl-app-ver">v1.5.0</span>
         </div>
         <div class="m-sub" id="lbl-engine-info">BangDB 시계열 엔진 준비 중...</div>
       </div>
@@ -86,7 +86,7 @@
     <div class="sub-tabs">
       <button type="button" class="sub-tab active" data-tab="routes" id="tab-routes">방향별 O-D 통계</button>
       <button type="button" class="sub-tab" data-tab="recent" id="tab-recent">실시간 로그</button>
-      <button type="button" class="sub-tab" data-tab="manage" id="tab-manage">세션 · 업데이트</button>
+      <button type="button" class="sub-tab" data-tab="manage" id="tab-manage">세션 · 각도 · 업데이트</button>
     </div>
 
     <div id="pane-routes" class="tab-pane">
@@ -124,18 +124,32 @@
           </div>
         </label>
 
+        <div class="stage-btns" style="flex-wrap:wrap;gap:6px;margin:2px 0 4px">
+          <button type="button" class="m-chip m-angle-chip" data-pitch="15" data-yaw="-6" data-roll="0">저각 15°</button>
+          <button type="button" class="m-chip m-angle-chip" data-pitch="32" data-yaw="-8" data-roll="0">표준 32°</button>
+          <button type="button" class="m-chip m-angle-chip" data-pitch="28" data-yaw="-45" data-roll="0">대각 -45°</button>
+          <button type="button" class="m-chip m-angle-chip" data-pitch="24" data-yaw="-90" data-roll="0">종방향 -90°</button>
+          <button type="button" class="m-chip m-angle-chip" data-pitch="74" data-yaw="0" data-roll="0">고층 74°</button>
+          <button type="button" class="m-chip m-angle-chip" data-pitch="26" data-yaw="-18" data-roll="12">기울기 +12°</button>
+        </div>
+
         <label class="m-field">
-          <span>비스듬히 내려다보는 카메라 부각 (Pitch: <strong class="mono" id="lbl-m-pitch">32°</strong>)</span>
-          <input type="range" id="inp-m-pitch" min="18" max="65" step="1" value="32" style="width:100%" />
+          <span>카메라 부각 (Pitch: <strong class="mono" id="lbl-m-pitch">32°</strong>)</span>
+          <input type="range" id="inp-m-pitch" min="10" max="86" step="1" value="32" style="width:100%" />
         </label>
 
         <label class="m-field">
-          <span>대각선 방위각 회전 (Yaw: <strong class="mono" id="lbl-m-yaw">-8°</strong>)</span>
-          <input type="range" id="inp-m-yaw" min="-45" max="45" step="1" value="-8" style="width:100%" />
+          <span>전방위 방위각 360° (Yaw: <strong class="mono" id="lbl-m-yaw">-8°</strong>)</span>
+          <input type="range" id="inp-m-yaw" min="-180" max="180" step="1" value="-8" style="width:100%" />
+        </label>
+
+        <label class="m-field">
+          <span>수평 기울기 (Roll: <strong class="mono" id="lbl-m-roll">0°</strong>)</span>
+          <input type="range" id="inp-m-roll" min="-25" max="25" step="1" value="0" style="width:100%" />
         </label>
 
         <div class="row-between">
-          <button type="button" class="m-btn m-btn-secondary" id="btn-apply-angle">경사 각도 게이트 맞춤</button>
+          <button type="button" class="m-btn m-btn-secondary" id="btn-apply-angle">다각도 게이트 맞춤</button>
           <button type="button" class="m-btn m-btn-danger" id="btn-reset-session">세션 카운트 초기화</button>
         </div>
 
