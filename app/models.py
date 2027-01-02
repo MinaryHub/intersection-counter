@@ -155,7 +155,7 @@ class PerspectiveConfig:
 
 @dataclass
 class CameraSourceConfig:
-    """영상 입력 소스 설정 (USB 카메라/캡처보드, 동영상 파일, 시뮬레이터)."""
+    """영상 입력 소스 설정 (USB 카메라/캡처보드, 동영상 파일, RTSP, 시뮬레이터 및 확대/채널)."""
 
     source_type: SourceType = "simulator"
     usb_index: int = 0
@@ -170,6 +170,10 @@ class CameraSourceConfig:
     simulator_pitch_deg: float = 32.0
     simulator_yaw_deg: float = -8.0
     simulator_roll_deg: float = 0.0
+    zoom_factor: float = 1.0          # 센서/광학 입력 확대 배율 (1.0x~5.0x)
+    zoom_center_x: float = 0.5        # 확대 중심 X (0.05~0.95)
+    zoom_center_y: float = 0.5        # 확대 중심 Y (0.05~0.95)
+    active_channel_id: str = "sim:0"  # 현재 활성 카메라 채널 식별자
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -192,6 +196,10 @@ class CameraSourceConfig:
             simulator_pitch_deg=max(8.0, min(88.5, float(data.get("simulator_pitch_deg", 32.0)))),
             simulator_yaw_deg=wrap_yaw_deg(float(data.get("simulator_yaw_deg", -8.0))),
             simulator_roll_deg=max(-30.0, min(30.0, float(data.get("simulator_roll_deg", 0.0)))),
+            zoom_factor=round(max(1.0, min(5.0, float(data.get("zoom_factor", 1.0)))), 3),
+            zoom_center_x=round(max(0.05, min(0.95, float(data.get("zoom_center_x", 0.5)))), 4),
+            zoom_center_y=round(max(0.05, min(0.95, float(data.get("zoom_center_y", 0.5)))), 4),
+            active_channel_id=str(data.get("active_channel_id", "sim:0")),
         )
 
 
@@ -258,6 +266,9 @@ class SystemConfig:
                 pitch_deg=self.perspective.camera_pitch_deg,
                 yaw_deg=self.perspective.camera_yaw_deg,
                 roll_deg=self.perspective.camera_roll_deg,
+                zoom_factor=self.camera.zoom_factor,
+                zoom_center_x=self.camera.zoom_center_x,
+                zoom_center_y=self.camera.zoom_center_y,
             )
 
     def to_dict(self) -> dict[str, Any]:
@@ -280,6 +291,15 @@ class SystemConfig:
         has_persp_key = "perspective" in data and isinstance(data.get("perspective"), dict)
         perspective = PerspectiveConfig.from_dict(data.get("perspective", {}))
 
+        cam_data = data.get("camera", {})
+        cam = CameraSourceConfig.from_dict(cam_data)
+        if "simulator_pitch_deg" not in cam_data:
+            cam.simulator_pitch_deg = perspective.camera_pitch_deg
+        if "simulator_yaw_deg" not in cam_data:
+            cam.simulator_yaw_deg = perspective.camera_yaw_deg
+        if "simulator_roll_deg" not in cam_data:
+            cam.simulator_roll_deg = perspective.camera_roll_deg
+
         gates_raw = data.get("gates")
         gates = (
             [GateConfig.from_dict(g) for g in gates_raw]
@@ -289,6 +309,9 @@ class SystemConfig:
                 pitch_deg=perspective.camera_pitch_deg,
                 yaw_deg=perspective.camera_yaw_deg,
                 roll_deg=perspective.camera_roll_deg,
+                zoom_factor=cam.zoom_factor,
+                zoom_center_x=cam.zoom_center_x,
+                zoom_center_y=cam.zoom_center_y,
             )
         )
         # 기존 수직 탑뷰(90°) 기본 게이트가 저장되어 있던 DB는 비스듬한 경사 원근 게이트로 자동 업그레이드
@@ -298,11 +321,17 @@ class SystemConfig:
                 pitch_deg=perspective.camera_pitch_deg,
                 yaw_deg=perspective.camera_yaw_deg,
                 roll_deg=perspective.camera_roll_deg,
+                zoom_factor=cam.zoom_factor,
+                zoom_center_x=cam.zoom_center_x,
+                zoom_center_y=cam.zoom_center_y,
             )
             perspective.quad = default_perspective_quad(
                 perspective.camera_pitch_deg,
                 perspective.camera_yaw_deg,
                 perspective.camera_roll_deg,
+                zoom_factor=cam.zoom_factor,
+                zoom_center_x=cam.zoom_center_x,
+                zoom_center_y=cam.zoom_center_y,
             )
         elif perspective.auto_quad_from_gates:
             perspective.quad = derive_quad_from_gates_and_angles(
@@ -310,16 +339,10 @@ class SystemConfig:
                 pitch_deg=perspective.camera_pitch_deg,
                 yaw_deg=perspective.camera_yaw_deg,
                 roll_deg=perspective.camera_roll_deg,
+                zoom_factor=cam.zoom_factor,
+                zoom_center_x=cam.zoom_center_x,
+                zoom_center_y=cam.zoom_center_y,
             )
-
-        cam_data = data.get("camera", {})
-        cam = CameraSourceConfig.from_dict(cam_data)
-        if "simulator_pitch_deg" not in cam_data:
-            cam.simulator_pitch_deg = perspective.camera_pitch_deg
-        if "simulator_yaw_deg" not in cam_data:
-            cam.simulator_yaw_deg = perspective.camera_yaw_deg
-        if "simulator_roll_deg" not in cam_data:
-            cam.simulator_roll_deg = perspective.camera_roll_deg
 
         return cls(
             session_name=str(data.get("session_name", "교차로 교통량 조사 #1")),
@@ -364,12 +387,20 @@ def default_perspective_quad(
     pitch_deg: float = 32.0,
     yaw_deg: float = -8.0,
     roll_deg: float = 0.0,
+    zoom_factor: float = 1.0,
+    zoom_center_x: float = 0.5,
+    zoom_center_y: float = 0.5,
 ) -> list[list[float]]:
-    """다각도 카메라(부각·방위각·수평 기울기)에 대응하는 교차로 4점 원근 사각형 반환."""
+    """다각도 카메라(부각·방위각·수평 기울기·광학 줌)에 대응하는 교차로 4점 원근 사각형 반환."""
     from .perspective import PinholeObliqueCamera
 
     return PinholeObliqueCamera(
-        pitch_deg=pitch_deg, yaw_deg=yaw_deg, roll_deg=roll_deg
+        pitch_deg=pitch_deg,
+        yaw_deg=yaw_deg,
+        roll_deg=roll_deg,
+        zoom_factor=zoom_factor,
+        zoom_center_x=zoom_center_x,
+        zoom_center_y=zoom_center_y,
     ).default_quad_norm()
 
 
@@ -378,9 +409,19 @@ def default_gates_for_mode(
     pitch_deg: float = 32.0,
     yaw_deg: float = -8.0,
     roll_deg: float = 0.0,
+    zoom_factor: float = 1.0,
+    zoom_center_x: float = 0.5,
+    zoom_center_y: float = 0.5,
 ) -> list[GateConfig]:
-    """다각도 카메라 기준 양방향 직선·삼거리·사거리 원근 정지선 게이트 프리셋을 생성한다."""
+    """다각도·광학 줌 카메라 기준 양방향 직선·삼거리·사거리 원근 정지선 게이트 프리셋을 생성한다."""
     from .perspective import PinholeObliqueCamera
 
-    cam = PinholeObliqueCamera(pitch_deg=pitch_deg, yaw_deg=yaw_deg, roll_deg=roll_deg)
+    cam = PinholeObliqueCamera(
+        pitch_deg=pitch_deg,
+        yaw_deg=yaw_deg,
+        roll_deg=roll_deg,
+        zoom_factor=zoom_factor,
+        zoom_center_x=zoom_center_x,
+        zoom_center_y=zoom_center_y,
+    )
     return [GateConfig.from_dict(g) for g in cam.default_gates_raw(mode)]

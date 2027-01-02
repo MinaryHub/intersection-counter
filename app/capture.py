@@ -24,9 +24,30 @@ import cv2
 import numpy as np
 
 from .models import CameraSourceConfig, VehicleClassKey
+from .perspective import crop_zoom_window
 from .simulator import IntersectionSimulator
 
 logger = logging.getLogger("intersection.capture")
+
+
+def apply_digital_zoom_bgr(
+    frame: np.ndarray, zoom_factor: float, cx: float = 0.5, cy: float = 0.5
+) -> np.ndarray:
+    """실제 카메라(USB/RTSP/동영상) 원본 고해상도 프레임에서 중심 (cx, cy) 주변을 확대 크롭한다."""
+    if zoom_factor <= 1.01 or frame is None or frame.size == 0:
+        return frame
+    h, w = frame.shape[:2]
+    if w < 4 or h < 4:
+        return frame
+    u0, v0, u1, v1 = crop_zoom_window(zoom_factor, cx, cy)
+    x0 = max(0, min(w - 2, int(round(u0 * w))))
+    y0 = max(0, min(h - 2, int(round(v0 * h))))
+    x1 = max(x0 + 2, min(w, int(round(u1 * w))))
+    y1 = max(y0 + 2, min(h, int(round(v1 * h))))
+    crop = frame[y0:y1, x0:x1]
+    if crop.shape[0] == h and crop.shape[1] == w:
+        return frame
+    return cv2.resize(crop, (w, h), interpolation=cv2.INTER_LINEAR)
 
 
 @dataclass
@@ -117,6 +138,9 @@ class ResilientVideoCapture:
             pitch_deg=config.simulator_pitch_deg,
             yaw_deg=config.simulator_yaw_deg,
             roll_deg=config.simulator_roll_deg,
+            zoom_factor=config.zoom_factor,
+            zoom_center_x=config.zoom_center_x,
+            zoom_center_y=config.zoom_center_y,
         )
         self._force_reopen = threading.Event()
 
@@ -153,6 +177,9 @@ class ResilientVideoCapture:
                 pitch_deg=new_cfg.simulator_pitch_deg,
                 yaw_deg=new_cfg.simulator_yaw_deg,
                 roll_deg=new_cfg.simulator_roll_deg,
+                zoom_factor=new_cfg.zoom_factor,
+                zoom_center_x=new_cfg.zoom_center_x,
+                zoom_center_y=new_cfg.zoom_center_y,
                 width=new_cfg.width,
                 height=new_cfg.height,
             )
@@ -252,8 +279,9 @@ class ResilientVideoCapture:
                     if abs(cfg.simulator_roll_deg) >= 0.5
                     else ""
                 )
+                zoom_part = f" · 줌 {cfg.zoom_factor:.1f}x" if cfg.zoom_factor > 1.01 else ""
                 self.status_message = (
-                    f"3D 다각도 시뮬레이터 ({cfg.simulator_layout.upper()} · 부각 {cfg.simulator_pitch_deg:.0f}° · 방위각 {cfg.simulator_yaw_deg:+.0f}°{roll_part})"
+                    f"3D 다각도 시뮬레이터 ({cfg.simulator_layout.upper()} · 부각 {cfg.simulator_pitch_deg:.0f}° · 방위각 {cfg.simulator_yaw_deg:+.0f}°{roll_part}{zoom_part})"
                 )
                 self.active_resolution = (w, h)
                 self._publish_frame(frame, sim_dets)
@@ -272,13 +300,13 @@ class ResilientVideoCapture:
                 continue
 
             # 2) 실제 카메라(USB/캡처보드) / 파일 / RTSP 모드
+            src_desc = (
+                f"USB 장치 #{cfg.usb_index}"
+                if cfg.source_type == "usb"
+                else (cfg.file_path if cfg.source_type == "file" else cfg.rtsp_url)
+            )
             if cap is None:
                 self.connected = False
-                src_desc = (
-                    f"USB 장치 #{cfg.usb_index}"
-                    if cfg.source_type == "usb"
-                    else (cfg.file_path if cfg.source_type == "file" else cfg.rtsp_url)
-                )
                 self.status_message = f"입력 소스 연결 시도 중: {src_desc}"
                 cap = self._open_cv_capture(cfg)
                 if cap is None:
@@ -343,8 +371,15 @@ class ResilientVideoCapture:
                         frozen_since = None
                 prev_thumb = small
 
+            if cfg.zoom_factor > 1.01:
+                frame = apply_digital_zoom_bgr(
+                    frame, cfg.zoom_factor, cfg.zoom_center_x, cfg.zoom_center_y
+                )
+
             h, w = frame.shape[:2]
             self.connected = True
+            zoom_note = f" · 확대 {cfg.zoom_factor:.1f}x" if cfg.zoom_factor > 1.01 else ""
+            self.status_message = f"연결됨 ({src_desc}{zoom_note})"
             self.active_resolution = (w, h)
             self._publish_frame(frame, None)
 

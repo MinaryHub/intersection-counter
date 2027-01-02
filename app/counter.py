@@ -126,12 +126,17 @@ class IntersectionCounter:
     def _rebuild_geometry(self) -> None:
         gates = [g for g in self._config.gates if g.enabled]
         p_cfg = self._config.perspective
+        c_cfg = self._config.camera
+        eff_zoom = c_cfg.zoom_factor if c_cfg.source_type == "simulator" else 1.0
         quad = (
             derive_quad_from_gates_and_angles(
                 gates,
                 pitch_deg=p_cfg.camera_pitch_deg,
                 yaw_deg=p_cfg.camera_yaw_deg,
                 roll_deg=p_cfg.camera_roll_deg,
+                zoom_factor=eff_zoom,
+                zoom_center_x=c_cfg.zoom_center_x,
+                zoom_center_y=c_cfg.zoom_center_y,
             )
             if p_cfg.auto_quad_from_gates
             else p_cfg.quad

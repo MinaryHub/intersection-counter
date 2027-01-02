@@ -110,6 +110,45 @@ def test_api_end_to_end_flow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         assert r_4w.status_code == 200
         assert len(r_4w.json()["config"]["gates"]) == 4
 
+        # 6.5) 카메라 채널 목록 조회, 원클릭 전환(next / 특정 채널) 및 센서·광학 줌 API 검증
+        r_ch = client.get("/api/camera/channels")
+        assert r_ch.status_code == 200
+        ch_list = r_ch.json()["channels"]
+        assert len(ch_list) >= 5
+        assert any(c["id"] == "sim:0" for c in ch_list)
+
+        r_sw_next = client.post("/api/camera/switch", json={"direction": "next"})
+        assert r_sw_next.status_code == 200
+        sw_next = r_sw_next.json()
+        assert sw_next["ok"] is True
+        assert sw_next["active_channel"]["id"] == "sim:1"
+        assert sw_next["config"]["perspective"]["camera_yaw_deg"] == -45.0
+
+        r_sw_explicit = client.post("/api/camera/switch", json={"channel_id": "sim:2"})
+        assert r_sw_explicit.status_code == 200
+        sw_exp = r_sw_explicit.json()
+        assert sw_exp["active_channel"]["id"] == "sim:2"
+        assert sw_exp["config"]["perspective"]["camera_yaw_deg"] == -90.0
+
+        r_zoom_on = client.post(
+            "/api/camera/zoom",
+            json={"zoom_factor": 1.8, "zoom_center_x": 0.5, "zoom_center_y": 0.48},
+        )
+        assert r_zoom_on.status_code == 200
+        z_on = r_zoom_on.json()
+        assert z_on["ok"] is True
+        assert z_on["zoom_factor"] == 1.8
+        assert z_on["config"]["camera"]["zoom_factor"] == 1.8
+
+        time.sleep(0.3)
+        r_snap_zoom = client.get("/api/snapshot.jpg")
+        assert r_snap_zoom.status_code == 200
+        assert len(r_snap_zoom.content) > 2000
+
+        r_zoom_off = client.post("/api/camera/zoom", json={"zoom_factor": 1.0})
+        assert r_zoom_off.status_code == 200
+        assert r_zoom_off.json()["zoom_factor"] == 1.0
+
         # 7) CSV 및 XLSX 다운로드 확인
         r_csv = client.get("/api/export/csv")
         assert r_csv.status_code == 200

@@ -310,6 +310,34 @@ body {
   gap: 6px;
 }
 
+.quick-cam-select {
+  max-width: 210px;
+  padding: 5px 8px;
+  font-size: 12px;
+  font-family: inherit;
+  color: var(--text-primary);
+  background: var(--bg-input);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.quick-cam-select:focus {
+  outline: none;
+  border-color: var(--accent-sky);
+}
+
+.btn-cam-switch {
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.btn-cam-switch:hover {
+  background: rgba(56, 189, 248, 0.24);
+  color: #e0f2fe;
+}
+
 .viewport-wrap {
   position: relative;
   width: 100%;
@@ -319,11 +347,21 @@ body {
   user-select: none;
 }
 
+.viewport-wrap.zoomed-pan {
+  cursor: grab;
+}
+
+.viewport-wrap.zoomed-pan.panning {
+  cursor: grabbing;
+}
+
 #mjpeg-video {
   width: 100%;
   height: 100%;
   object-fit: fill;
   display: block;
+  transform-origin: 0 0;
+  will-change: transform;
 }
 
 #gate-overlay-canvas {
@@ -337,6 +375,74 @@ body {
 #gate-overlay-canvas.editable {
   pointer-events: auto;
   cursor: crosshair;
+}
+
+.zoom-hud {
+  position: absolute;
+  right: 12px;
+  bottom: 10px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 8px;
+  background: rgba(9, 15, 23, 0.86);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 8px;
+  backdrop-filter: blur(6px);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+
+.zoom-hud-btn,
+.zoom-preset-btn {
+  padding: 4px 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: inherit;
+  color: #cbd5e1;
+  background: rgba(30, 41, 59, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 5px;
+  cursor: pointer;
+  line-height: 1.2;
+}
+
+.zoom-hud-btn:hover,
+.zoom-preset-btn:hover {
+  background: rgba(56, 189, 248, 0.22);
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #f8fafc;
+}
+
+.zoom-presets {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 4px;
+  border-left: 1px solid rgba(148, 163, 184, 0.22);
+  border-right: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.zoom-preset-btn.active {
+  background: #0284c7;
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+.zoom-sensor-btn.active {
+  background: rgba(16, 185, 129, 0.25);
+  border-color: #34d399;
+  color: #6ee7b7;
+}
+
+.zoom-readout {
+  min-width: 44px;
+  text-align: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: #38bdf8;
+  padding: 0 4px;
+  cursor: pointer;
 }
 
 .gate-list-editor {

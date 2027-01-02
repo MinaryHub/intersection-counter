@@ -13,7 +13,7 @@
       <div>
         <div class="m-title-row">
           <h1 class="m-title">교차로 다방향 카운터</h1>
-          <span class="m-ver mono" id="lbl-app-ver">v1.5.0</span>
+          <span class="m-ver mono" id="lbl-app-ver">v1.6.0</span>
         </div>
         <div class="m-sub" id="lbl-engine-info">BangDB 시계열 엔진 준비 중...</div>
       </div>
@@ -24,7 +24,7 @@
   <!-- 모드 선택 바: 스마트폰 카메라 / 시뮬레이터 / 현장 미니PC 원격 관제 -->
   <nav class="mode-bar" aria-label="동작 모드">
     <button type="button" class="mode-tab active" data-mode="simulator" id="mode-sim">시뮬레이터</button>
-    <button type="button" class="mode-tab" data-mode="camera" id="mode-cam">후면 카메라 촬영</button>
+    <button type="button" class="mode-tab" data-mode="camera" id="mode-cam">카메라 촬영</button>
     <button type="button" class="mode-tab" data-mode="remote" id="mode-rem">미니PC 원격관제</button>
   </nav>
 
@@ -39,6 +39,7 @@
     <div class="stage-toolbar">
       <span class="live-tag" id="lbl-stage-status">LIVE · 사거리(4지)</span>
       <div class="stage-btns">
+        <button type="button" class="m-chip m-chip-sky" id="btn-switch-cam">카메라 전환</button>
         <button type="button" class="m-chip" id="btn-4way">사거리(4지)</button>
         <button type="button" class="m-chip" id="btn-3way">삼거리(3지)</button>
         <button type="button" class="m-chip" id="btn-2way">양방향 직선</button>
@@ -55,6 +56,15 @@
       <video id="phone-video" playsinline muted autoplay class="hidden"></video>
       <img id="remote-mjpeg" alt="원격 미니PC 스트림" class="hidden" />
       <canvas id="scene-canvas"></canvas>
+      <div class="m-zoom-bar" id="m-zoom-bar">
+        <button type="button" class="m-zoom-btn" id="m-zoom-out">−</button>
+        <span class="m-zoom-val mono" id="lbl-m-zoom">1.0×</span>
+        <button type="button" class="m-zoom-btn" id="m-zoom-in">+</button>
+        <button type="button" class="m-zoom-btn active" data-mzoom="1">1×</button>
+        <button type="button" class="m-zoom-btn" data-mzoom="2">2×</button>
+        <button type="button" class="m-zoom-btn" data-mzoom="3">3×</button>
+        <button type="button" class="m-zoom-btn" data-mzoom="4">4×</button>
+      </div>
     </div>
   </section>
 

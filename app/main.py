@@ -129,10 +129,28 @@ async def api_apply_preset(
     pitch = cfg.perspective.camera_pitch_deg
     yaw = cfg.perspective.camera_yaw_deg
     roll = cfg.perspective.camera_roll_deg
+    zf = cfg.camera.zoom_factor
+    zcx = cfg.camera.zoom_center_x
+    zcy = cfg.camera.zoom_center_y
     cfg.intersection_mode = mode
-    cfg.gates = default_gates_for_mode(mode, pitch_deg=pitch, yaw_deg=yaw, roll_deg=roll)
+    cfg.gates = default_gates_for_mode(
+        mode,
+        pitch_deg=pitch,
+        yaw_deg=yaw,
+        roll_deg=roll,
+        zoom_factor=zf,
+        zoom_center_x=zcx,
+        zoom_center_y=zcy,
+    )
     cfg.perspective.auto_quad_from_gates = True
-    cfg.perspective.quad = default_perspective_quad(pitch, yaw, roll)
+    cfg.perspective.quad = default_perspective_quad(
+        pitch,
+        yaw,
+        roll,
+        zoom_factor=zf,
+        zoom_center_x=zcx,
+        zoom_center_y=zcy,
+    )
     cfg.camera.simulator_pitch_deg = pitch
     cfg.camera.simulator_yaw_deg = yaw
     cfg.camera.simulator_roll_deg = roll
@@ -163,6 +181,46 @@ async def api_list_cameras() -> dict[str, Any]:
     p = get_pipeline()
     cams = await asyncio.to_thread(p.list_cameras)
     return {"cameras": cams}
+
+
+@app.get("/api/camera/channels")
+async def api_list_camera_channels() -> dict[str, Any]:
+    p = get_pipeline()
+    channels = await asyncio.to_thread(p.list_camera_channels)
+    return {"channels": channels}
+
+
+@app.post("/api/camera/switch")
+async def api_switch_camera(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    p = get_pipeline()
+    body = payload or {}
+    try:
+        return await asyncio.to_thread(
+            p.switch_camera,
+            body.get("channel_id"),
+            str(body.get("direction", "next")),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/camera/zoom")
+async def api_set_camera_zoom(payload: dict[str, Any]) -> dict[str, Any]:
+    p = get_pipeline()
+    try:
+        zoom_factor = float(payload.get("zoom_factor", 1.0))
+        cx = payload.get("zoom_center_x")
+        cy = payload.get("zoom_center_y")
+        realign = payload.get("realign_gates")
+        return await asyncio.to_thread(
+            p.set_camera_zoom,
+            zoom_factor,
+            None if cx is None else float(cx),
+            None if cy is None else float(cy),
+            None if realign is None else bool(realign),
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"잘못된 줌 요청입니다: {exc}") from exc
 
 
 @app.post("/api/upload-video")

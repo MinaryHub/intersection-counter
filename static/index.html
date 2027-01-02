@@ -20,7 +20,7 @@
         <div class="title-row">
           <span class="status-dot" id="conn-dot" title="실시간 서버 연결 상태"></span>
           <h1 class="app-title">교차로 다방향 교통량 관제 시스템</h1>
-          <button type="button" class="version-badge mono" id="btn-version-badge" title="버전 및 자동 업데이트 관리 열기">v1.5.0</button>
+          <button type="button" class="version-badge mono" id="btn-version-badge" title="버전 및 자동 업데이트 관리 열기">v1.6.0</button>
         </div>
         <p class="app-subtitle" id="active-session-label">세션 로딩 중...</p>
       </div>
@@ -66,6 +66,10 @@
             <span class="res-meta mono" id="video-meta-text">1280×720 · 추적 0대 · 교차로 내부 0대</span>
           </div>
           <div class="toolbar-right">
+            <select id="sel-quick-camera" class="quick-cam-select" title="카메라 채널 빠른 선택" aria-label="카메라 채널 선택">
+              <option value="sim:0">CAM-1 표준 고지대 (32° / -8°)</option>
+            </select>
+            <button type="button" class="btn btn-chip btn-cam-switch" id="btn-switch-camera" title="다음 카메라 장치 또는 다각도 CCTV 채널로 즉시 전환">카메라 전환</button>
             <button type="button" class="btn btn-chip" id="btn-preset-4way" title="현재 카메라 각도에 맞춘 사거리 원근 게이트 자동 배치">사거리(4지) 원근 배치</button>
             <button type="button" class="btn btn-chip" id="btn-preset-3way" title="현재 카메라 각도에 맞춘 삼거리 원근 게이트 자동 배치">삼거리(3지) 원근 배치</button>
             <button type="button" class="btn btn-chip" id="btn-preset-2way" title="양방향 교행 일직선 도로의 진입·진출 원근 게이트 자동 배치">양방향 직선 원근 배치</button>
@@ -89,6 +93,20 @@
         <div class="viewport-wrap" id="viewport-container">
           <img id="mjpeg-video" src="/api/stream.mjpg" alt="실시간 교차로 카메라 스트림" />
           <canvas id="gate-overlay-canvas"></canvas>
+          <div class="zoom-hud" id="zoom-hud" role="toolbar" aria-label="카메라 화면 확대 및 패닝 제어">
+            <button type="button" class="zoom-hud-btn" id="btn-zoom-out" title="축소 (−)">−</button>
+            <span class="zoom-readout mono" id="lbl-zoom-readout" title="더블클릭하여 1.0× 초기화">1.0×</span>
+            <button type="button" class="zoom-hud-btn" id="btn-zoom-in" title="확대 (+)">+</button>
+            <div class="zoom-presets">
+              <button type="button" class="zoom-preset-btn active" data-zoom="1">1×</button>
+              <button type="button" class="zoom-preset-btn" data-zoom="1.5">1.5×</button>
+              <button type="button" class="zoom-preset-btn" data-zoom="2">2×</button>
+              <button type="button" class="zoom-preset-btn" data-zoom="3">3×</button>
+              <button type="button" class="zoom-preset-btn" data-zoom="4">4×</button>
+            </div>
+            <button type="button" class="zoom-hud-btn zoom-sensor-btn" id="btn-sensor-zoom" title="현재 확대 배율을 카메라 입력 센서/광학 줌으로 적용하여 원거리 소형 차량 검출 해상도를 높입니다">센서 줌</button>
+            <button type="button" class="zoom-hud-btn" id="btn-zoom-reset" title="확대 및 패닝 초기화">초기화</button>
+          </div>
         </div>
 
         <!-- 게이트 명칭 및 활성 관리 바 (편집 모드 시 표시) -->
@@ -304,6 +322,11 @@
               </div>
             </div>
 
+            <div class="field-group">
+              <label for="inp-sensor-zoom">카메라 입력 확대 배율 (센서/광학 줌: <span id="lbl-sensor-zoom-val" class="mono">1.0×</span>)</label>
+              <input type="range" id="inp-sensor-zoom" min="1.0" max="4.0" step="0.1" value="1.0" />
+            </div>
+
             <hr class="divider" />
 
             <!-- 전방위 다각도 카메라(저각·종방향·대각선·역방향·고층·Roll) 원근·접지점 보정 -->
@@ -412,7 +435,7 @@
             <div class="update-box-head">
               <div>
                 <strong class="update-title">버전 관리 · 자동 업데이트</strong>
-                <div class="update-ver-line mono" id="lbl-current-version">현재 v1.1.0 · BangDB v0.8.104</div>
+                <div class="update-ver-line mono" id="lbl-current-version">현재 v1.6.0 · BangDB v0.8.104</div>
               </div>
               <span class="update-state-tag" id="lbl-update-pill">최신 버전</span>
             </div>

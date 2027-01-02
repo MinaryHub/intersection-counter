@@ -26,6 +26,11 @@
     quadManuallyEdited: false,
     editMode: false,
     dragging: null, // { kind: 'gate'|'quad', gateIdx, pointKey, quadIdx, startX, startY, origP1, origP2 }
+    viewZoom: 1.0,
+    viewCenterX: 0.5,
+    viewCenterY: 0.5,
+    panning: null, // { startClientX, startClientY, origCx, origCy }
+    channels: [],
     summary: null,
     health: null,
     ws: null,
@@ -48,6 +53,8 @@
 
     liveBadge: document.getElementById("live-badge"),
     videoMeta: document.getElementById("video-meta-text"),
+    selQuickCamera: document.getElementById("sel-quick-camera"),
+    btnSwitchCamera: document.getElementById("btn-switch-camera"),
     btnPreset4Way: document.getElementById("btn-preset-4way"),
     btnPreset3Way: document.getElementById("btn-preset-3way"),
     btnPreset2Way: document.getElementById("btn-preset-2way"),
@@ -60,7 +67,14 @@
     gateListEditor: document.getElementById("gate-list-editor"),
 
     viewport: document.getElementById("viewport-container"),
+    mjpegVideo: document.getElementById("mjpeg-video"),
     overlayCanvas: document.getElementById("gate-overlay-canvas"),
+    zoomHud: document.getElementById("zoom-hud"),
+    btnZoomOut: document.getElementById("btn-zoom-out"),
+    btnZoomIn: document.getElementById("btn-zoom-in"),
+    lblZoomReadout: document.getElementById("lbl-zoom-readout"),
+    btnSensorZoom: document.getElementById("btn-sensor-zoom"),
+    btnZoomReset: document.getElementById("btn-zoom-reset"),
 
     tabRouteDetail: document.getElementById("tab-route-detail"),
     tabOdMatrix: document.getElementById("tab-od-matrix"),
@@ -110,6 +124,8 @@
     inpRtspUrl: document.getElementById("inp-rtsp-url"),
     selSimLayout: document.getElementById("sel-sim-layout"),
     selSimDensity: document.getElementById("sel-sim-density"),
+    inpSensorZoom: document.getElementById("inp-sensor-zoom"),
+    lblSensorZoomVal: document.getElementById("lbl-sensor-zoom-val"),
 
     lblPerspSummary: document.getElementById("lbl-persp-summary"),
     inpCamPitch: document.getElementById("inp-cam-pitch"),
@@ -162,6 +178,72 @@
       : `부각 ${p}° · 방위각 ${y}`;
   }
 
+  function getViewWindow() {
+    const z = Math.max(1.0, Math.min(5.0, Number(state.viewZoom) || 1.0));
+    const half = 0.5 / z;
+    const cx = Math.max(half, Math.min(1.0 - half, Number(state.viewCenterX ?? 0.5)));
+    const cy = Math.max(half, Math.min(1.0 - half, Number(state.viewCenterY ?? 0.5)));
+    state.viewZoom = z;
+    state.viewCenterX = cx;
+    state.viewCenterY = cy;
+    return { z, cx, cy, u0: cx - half, v0: cy - half };
+  }
+
+  function applyViewportTransform() {
+    const { z, u0, v0 } = getViewWindow();
+    const sensorZ = Number((state.config && state.config.camera && state.config.camera.zoom_factor) || 1.0);
+    if (el.mjpegVideo) {
+      el.mjpegVideo.style.transform =
+        z <= 1.001
+          ? ""
+          : `translate(${(-u0 * z * 100).toFixed(4)}%, ${(-v0 * z * 100).toFixed(4)}%) scale(${z.toFixed(4)})`;
+    }
+    if (el.viewport) {
+      el.viewport.classList.toggle("zoomed-pan", z > 1.01 && !state.editMode);
+    }
+    if (el.lblZoomReadout) {
+      if (sensorZ > 1.01 && z > 1.01) {
+        el.lblZoomReadout.textContent = `${z.toFixed(1)}× · 센서 ${sensorZ.toFixed(1)}×`;
+      } else if (sensorZ > 1.01) {
+        el.lblZoomReadout.textContent = `센서 ${sensorZ.toFixed(1)}×`;
+      } else {
+        el.lblZoomReadout.textContent = `${z.toFixed(1)}×`;
+      }
+    }
+    const effectiveDisplayZ = z > 1.01 ? z : sensorZ;
+    document.querySelectorAll(".zoom-preset-btn").forEach((btn) => {
+      const target = Number(btn.dataset.zoom || 1);
+      btn.classList.toggle("active", Math.abs(effectiveDisplayZ - target) < 0.12);
+    });
+    if (el.btnSensorZoom) {
+      el.btnSensorZoom.classList.toggle("active", sensorZ > 1.01);
+    }
+    renderOverlayCanvas();
+  }
+
+  function setViewportZoom(nextZoom, anchorX = null, anchorY = null) {
+    const prev = getViewWindow();
+    const z = Math.max(1.0, Math.min(5.0, Number(nextZoom) || 1.0));
+    if (z <= 1.01) {
+      state.viewZoom = 1.0;
+      state.viewCenterX = 0.5;
+      state.viewCenterY = 0.5;
+    } else if (anchorX !== null && anchorY !== null) {
+      // 화면 정규화 위치 (anchorX, anchorY) 아래의 프레임 좌표가 고정되도록 중심 보정
+      const frameX = prev.u0 + anchorX / prev.z;
+      const frameY = prev.v0 + anchorY / prev.z;
+      const nextU0 = frameX - anchorX / z;
+      const nextV0 = frameY - anchorY / z;
+      const half = 0.5 / z;
+      state.viewZoom = z;
+      state.viewCenterX = nextU0 + half;
+      state.viewCenterY = nextV0 + half;
+    } else {
+      state.viewZoom = z;
+    }
+    applyViewportTransform();
+  }
+
   let toastTimer = null;
   function showToast(msg) {
     el.toast.textContent = msg;
@@ -192,6 +274,26 @@
     return res.json();
   }
 
+  function renderCameraChannelOptions(channels) {
+    state.channels = Array.isArray(channels) ? channels : [];
+    if (!el.selQuickCamera || !state.channels.length) return;
+    el.selQuickCamera.innerHTML = state.channels
+      .map(
+        (ch) =>
+          `<option value="${escapeHtml(ch.id)}"${ch.active ? " selected" : ""}>${escapeHtml(ch.label)}</option>`
+      )
+      .join("");
+    const active = state.channels.find((ch) => ch.active);
+    if (active) el.selQuickCamera.value = active.id;
+  }
+
+  async function loadCameraChannels() {
+    try {
+      const res = await fetchJson("/api/camera/channels");
+      renderCameraChannelOptions(res.channels || []);
+    } catch (_) {}
+  }
+
   // ── 초기 설정 로드 및 폼 바인딩 ──
   async function loadConfig() {
     const cfg = await fetchJson("/api/config");
@@ -205,6 +307,7 @@
     const yaw = Math.round(persp.camera_yaw_deg ?? -8);
     const roll = Math.round(persp.camera_roll_deg ?? 0);
     const anchor = Number(persp.ground_anchor_y ?? recommendedAnchorY(pitch));
+    const sensorZoom = Number((cfg.camera && cfg.camera.zoom_factor) ?? 1.0);
 
     if (!state.editMode) {
       state.draftGates = JSON.parse(JSON.stringify(cfg.gates || []));
@@ -214,7 +317,8 @@
       state.quadManuallyEdited = !Boolean(persp.auto_quad_from_gates ?? true);
     }
     const modeKo = modeLabelKo(cfg.intersection_mode);
-    el.sessionLabel.textContent = `활성 세션: ${cfg.session_name} · ${modeKo} · 다각도 뷰(${formatAngleSummary(pitch, yaw, roll)})`;
+    const zoomNote = sensorZoom > 1.01 ? ` · 줌 ${sensorZoom.toFixed(1)}×` : "";
+    el.sessionLabel.textContent = `활성 세션: ${cfg.session_name} · ${modeKo} · 다각도 뷰(${formatAngleSummary(pitch, yaw, roll)}${zoomNote})`;
 
     // 폼 동기화
     el.inpSessionName.value = cfg.session_name || "";
@@ -231,6 +335,10 @@
     el.inpRtspUrl.value = cfg.camera.rtsp_url || "";
     el.selSimLayout.value = cfg.camera.simulator_layout || "4way";
     el.selSimDensity.value = cfg.camera.simulator_density || "normal";
+    if (el.inpSensorZoom) {
+      el.inpSensorZoom.value = Math.min(4.0, Math.max(1.0, sensorZoom)).toFixed(1);
+      if (el.lblSensorZoomVal) el.lblSensorZoomVal.textContent = `${sensorZoom.toFixed(1)}×`;
+    }
 
     if (el.inpCamPitch) {
       el.inpCamPitch.value = String(pitch);
@@ -258,6 +366,7 @@
     el.selDetectorPreset.value = cfg.inference.preset || "balanced_800";
     el.inpConfThresh.value = cfg.inference.conf_threshold ?? 0.24;
     el.lblConfVal.textContent = Number(el.inpConfThresh.value).toFixed(2);
+    applyViewportTransform();
     el.selFrameSkip.value = String(cfg.inference.infer_every_n_frames ?? 1);
     el.chkRoiAuto.checked = Boolean(cfg.roi.enabled && cfg.roi.auto_from_gates);
     el.chkEntryInfer.checked = Boolean(cfg.inference.allow_entry_inference);
@@ -593,18 +702,31 @@
       : (state.config && state.config.gates ? state.config.gates : []);
     const enabledGates = gates.filter((g) => g.enabled !== false);
     const perspCfg = (state.config && state.config.perspective) || {};
+    const effRoi = state.health && state.health.effective_roi;
+    const showGrid = state.editMode || (perspCfg.enabled !== false && perspCfg.show_ground_grid !== false);
+    const activeQuad = state.editMode
+      ? state.draftQuad
+      : ((state.health && state.health.perspective_quad) || perspCfg.quad || []);
+
+    const { z, u0, v0 } = getViewWindow();
+
+    // 프레임 좌표계 레이어 (뷰포트 확대·패닝 시 MJPEG 영상과 1:1 픽셀 동기화)
+    ctx.save();
+    if (z > 1.001) {
+      ctx.translate(-u0 * z * w, -v0 * z * h);
+      ctx.scale(z, z);
+    }
 
     // 1) Smart ROI 영역 표시 (편집 모드 시 강조)
-    const effRoi = state.health && state.health.effective_roi;
     if (effRoi && (effRoi[0] > 0.01 || effRoi[1] > 0.01 || effRoi[2] < 0.99 || effRoi[3] < 0.99)) {
       const rx = effRoi[0] * w;
       const ry = effRoi[1] * h;
       const rw = (effRoi[2] - effRoi[0]) * w;
       const rh = (effRoi[3] - effRoi[1]) * h;
       ctx.save();
-      ctx.setLineDash([6, 5]);
+      ctx.setLineDash([6 / z, 5 / z]);
       ctx.strokeStyle = state.editMode ? "rgba(56, 189, 248, 0.72)" : "rgba(159, 176, 195, 0.28)";
-      ctx.lineWidth = 1.4;
+      ctx.lineWidth = 1.4 / z;
       ctx.strokeRect(rx, ry, rw, rh);
       ctx.setLineDash([]);
       ctx.fillStyle = "rgba(11, 16, 22, 0.76)";
@@ -615,12 +737,7 @@
       ctx.restore();
     }
 
-    // 1.5) 3D 원근 호모그래피 지면 보정 격자 (Perspective Ground Grid) 및 4점 기준 핸들
-    const showGrid = state.editMode || (perspCfg.enabled !== false && perspCfg.show_ground_grid !== false);
-    const activeQuad = state.editMode
-      ? state.draftQuad
-      : ((state.health && state.health.perspective_quad) || perspCfg.quad || []);
-
+    // 1.5) 3D 원근 호모그래피 지면 보정 격자 (Perspective Ground Grid)
     if (showGrid && Array.isArray(activeQuad) && activeQuad.length === 4) {
       const gridLines = state.editMode
         ? buildLocalQuadGrid(activeQuad, 4)
@@ -630,7 +747,7 @@
 
       ctx.save();
       ctx.strokeStyle = state.editMode ? "rgba(45, 212, 191, 0.45)" : "rgba(45, 212, 191, 0.19)";
-      ctx.lineWidth = state.editMode ? 1.4 : 1.0;
+      ctx.lineWidth = (state.editMode ? 1.4 : 1.0) / z;
       for (const seg of gridLines) {
         ctx.beginPath();
         ctx.moveTo(seg[0][0] * w, seg[0][1] * h);
@@ -646,28 +763,8 @@
       });
       ctx.closePath();
       ctx.strokeStyle = state.editMode ? "rgba(45, 212, 191, 0.88)" : "rgba(45, 212, 191, 0.36)";
-      ctx.lineWidth = state.editMode ? 2.0 : 1.2;
+      ctx.lineWidth = (state.editMode ? 2.0 : 1.2) / z;
       ctx.stroke();
-
-      // 다각도 뷰 HUD 태그 (북측 도로 배지와 겹치지 않도록 우측 상단 배치)
-      const pDeg = Math.round((state.health && state.health.camera_pitch_deg) ?? perspCfg.camera_pitch_deg ?? 32);
-      const yDeg = Math.round((state.health && state.health.camera_yaw_deg) ?? perspCfg.camera_yaw_deg ?? -8);
-      const rDeg = Math.round((state.health && state.health.camera_roll_deg) ?? perspCfg.camera_roll_deg ?? 0);
-      const hudTxt = `다각도 지면 보정 · ${formatAngleSummary(pDeg, yDeg, rDeg)}`;
-      ctx.font = "600 11px Pretendard, 'Malgun Gothic', sans-serif";
-      const htw = ctx.measureText(hudTxt).width;
-      const roiRight = effRoi ? effRoi[2] * w : w - 12;
-      const roiTop = effRoi ? effRoi[1] * h : 10;
-      const hx = Math.max(8, Math.min(w - htw - 20, roiRight - htw - 18));
-      const hy = Math.max(8, roiTop + 4);
-      ctx.fillStyle = "rgba(9, 18, 26, 0.84)";
-      ctx.strokeStyle = "rgba(45, 212, 191, 0.55)";
-      ctx.lineWidth = 1;
-      roundRect(ctx, hx, hy, htw + 14, 19, 4);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = "#5eead4";
-      ctx.fillText(hudTxt, hx + 7, hy + 13.5);
       ctx.restore();
     }
 
@@ -686,7 +783,7 @@
 
     if (state.editMode) {
       ctx.beginPath();
-      ctx.arc(cx, cy, 5, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 5 / z, 0, Math.PI * 2);
       ctx.fillStyle = "rgba(251, 191, 36, 0.9)";
       ctx.fill();
     }
@@ -708,7 +805,7 @@
       ctx.moveTo(x1, y1);
       ctx.lineTo(x2, y2);
       ctx.strokeStyle = "rgba(6, 10, 15, 0.85)";
-      ctx.lineWidth = state.editMode ? 7 : 5;
+      ctx.lineWidth = (state.editMode ? 7 : 5) / z;
       ctx.lineCap = "round";
       ctx.stroke();
 
@@ -716,7 +813,7 @@
       ctx.moveTo(x1, y1);
       ctx.lineTo(x2, y2);
       ctx.strokeStyle = color;
-      ctx.lineWidth = state.editMode ? 4 : 3;
+      ctx.lineWidth = (state.editMode ? 4 : 3) / z;
       ctx.lineCap = "round";
       ctx.stroke();
 
@@ -739,17 +836,17 @@
         ux = vx / vlen;
         uy = vy / vlen;
       }
-      const ax = mx + ux * 20;
-      const ay = my + uy * 20;
+      const ax = mx + ux * (20 / z);
+      const ay = my + uy * (20 / z);
 
       ctx.beginPath();
       ctx.moveTo(mx, my);
       ctx.lineTo(ax, ay);
       ctx.strokeStyle = color;
-      ctx.lineWidth = 2.2;
+      ctx.lineWidth = 2.2 / z;
       ctx.stroke();
 
-      const headLen = 7;
+      const headLen = 7 / z;
       const angle = Math.atan2(uy, ux);
       ctx.beginPath();
       ctx.moveTo(ax, ay);
@@ -768,7 +865,7 @@
 
       ctx.fillStyle = "rgba(11, 16, 22, 0.86)";
       ctx.strokeStyle = color;
-      ctx.lineWidth = 1.2;
+      ctx.lineWidth = 1.2 / z;
       roundRect(ctx, bx, by, tw + 14, 22, 5);
       ctx.fill();
       ctx.stroke();
@@ -779,10 +876,10 @@
       if (state.editMode) {
         for (const [px, py] of [[x1, y1], [x2, y2]]) {
           ctx.beginPath();
-          ctx.arc(px, py, 8, 0, Math.PI * 2);
+          ctx.arc(px, py, 8 / z, 0, Math.PI * 2);
           ctx.fillStyle = "#0b1016";
           ctx.fill();
-          ctx.lineWidth = 2.5;
+          ctx.lineWidth = 2.5 / z;
           ctx.strokeStyle = color;
           ctx.stroke();
         }
@@ -795,7 +892,7 @@
       state.draftQuad.forEach((pt, idx) => {
         const qx = pt[0] * w;
         const qy = pt[1] * h;
-        const r = 9;
+        const r = 9 / z;
         ctx.beginPath();
         ctx.moveTo(qx, qy - r);
         ctx.lineTo(qx + r, qy);
@@ -804,14 +901,41 @@
         ctx.closePath();
         ctx.fillStyle = "#082f49";
         ctx.fill();
-        ctx.lineWidth = 2.4;
+        ctx.lineWidth = 2.4 / z;
         ctx.strokeStyle = "#2dd4bf";
         ctx.stroke();
 
         ctx.font = "700 10.5px sans-serif";
         ctx.fillStyle = "#5eead4";
-        ctx.fillText(qLabels[idx], Math.min(w - 72, Math.max(6, qx + 11)), Math.max(14, qy + 4));
+        ctx.fillText(qLabels[idx], Math.min(w - 72, Math.max(6, qx + 11 / z)), Math.max(14, qy + 4));
       });
+    }
+
+    ctx.restore();
+
+    // 5) 화면 고정 HUD 배지 (우측 상단: 다각도 원근 각도 + 현재 확대 배율 표시)
+    if (showGrid || z > 1.01) {
+      const pDeg = Math.round((state.health && state.health.camera_pitch_deg) ?? perspCfg.camera_pitch_deg ?? 32);
+      const yDeg = Math.round((state.health && state.health.camera_yaw_deg) ?? perspCfg.camera_yaw_deg ?? -8);
+      const rDeg = Math.round((state.health && state.health.camera_roll_deg) ?? perspCfg.camera_roll_deg ?? 0);
+      const sensorZ = Number((state.config && state.config.camera && state.config.camera.zoom_factor) || 1.0);
+      const zoomParts = [];
+      if (z > 1.01) zoomParts.push(`화면 ${z.toFixed(1)}×`);
+      if (sensorZ > 1.01) zoomParts.push(`센서 ${sensorZ.toFixed(1)}×`);
+      const zoomTag = zoomParts.length ? ` · ${zoomParts.join(" / ")}` : "";
+      const hudTxt = `다각도 지면 보정 · ${formatAngleSummary(pDeg, yDeg, rDeg)}${zoomTag}`;
+      ctx.font = "600 11px Pretendard, 'Malgun Gothic', sans-serif";
+      const htw = ctx.measureText(hudTxt).width;
+      const hx = Math.max(8, w - htw - 24);
+      const hy = 10;
+      ctx.fillStyle = "rgba(9, 18, 26, 0.86)";
+      ctx.strokeStyle = "rgba(45, 212, 191, 0.55)";
+      ctx.lineWidth = 1;
+      roundRect(ctx, hx, hy, htw + 14, 20, 4);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#5eead4";
+      ctx.fillText(hudTxt, hx + 7, hy + 14);
     }
 
     ctx.restore();
@@ -893,9 +1017,22 @@
     const touch = evt.touches && evt.touches[0] ? evt.touches[0] : null;
     const clientX = touch ? touch.clientX : evt.clientX;
     const clientY = touch ? touch.clientY : evt.clientY;
-    const nx = Math.max(0.02, Math.min(0.98, (clientX - rect.left) / Math.max(1, rect.width)));
-    const ny = Math.max(0.02, Math.min(0.98, (clientY - rect.top) / Math.max(1, rect.height)));
-    return { nx, ny, px: clientX - rect.left, py: clientY - rect.top, w: rect.width, h: rect.height };
+    const vx = (clientX - rect.left) / Math.max(1, rect.width);
+    const vy = (clientY - rect.top) / Math.max(1, rect.height);
+    const { z, u0, v0 } = getViewWindow();
+    const rawNx = u0 + vx / z;
+    const rawNy = v0 + vy / z;
+    const nx = Math.max(0.02, Math.min(0.98, rawNx));
+    const ny = Math.max(0.02, Math.min(0.98, rawNy));
+    return {
+      nx,
+      ny,
+      px: rawNx * rect.width,
+      py: rawNy * rect.height,
+      w: rect.width,
+      h: rect.height,
+      z,
+    };
   }
 
   function pointToSegPx(px, py, x1, y1, x2, y2) {
@@ -909,21 +1046,199 @@
 
   el.overlayCanvas.addEventListener("mousedown", onCanvasPointerDown);
   window.addEventListener("mousemove", onCanvasPointerMove);
-  window.addEventListener("mouseup", () => { state.dragging = null; });
+  window.addEventListener("mouseup", () => {
+    state.dragging = null;
+    if (state.panning) {
+      state.panning = null;
+      if (el.viewport) el.viewport.classList.remove("panning");
+    }
+  });
   el.overlayCanvas.addEventListener("touchstart", onCanvasPointerDown, { passive: false });
   window.addEventListener("touchmove", onCanvasPointerMove, { passive: false });
-  window.addEventListener("touchend", () => { state.dragging = null; });
+  window.addEventListener("touchend", () => {
+    state.dragging = null;
+    if (state.panning) {
+      state.panning = null;
+      if (el.viewport) el.viewport.classList.remove("panning");
+    }
+  });
+
+  // ── 뷰포트 마우스 휠 확대 · 드래그 패닝 · 더블클릭 초기화 ──
+  function isInsideZoomHud(target) {
+    return Boolean(el.zoomHud && target && el.zoomHud.contains(target));
+  }
+
+  if (el.viewport) {
+    el.viewport.addEventListener(
+      "wheel",
+      (evt) => {
+        if (isInsideZoomHud(evt.target)) return;
+        evt.preventDefault();
+        const rect = el.viewport.getBoundingClientRect();
+        const ax = Math.max(0, Math.min(1, (evt.clientX - rect.left) / Math.max(1, rect.width)));
+        const ay = Math.max(0, Math.min(1, (evt.clientY - rect.top) / Math.max(1, rect.height)));
+        const factor = evt.deltaY < 0 ? 1.18 : 1 / 1.18;
+        setViewportZoom(state.viewZoom * factor, ax, ay);
+      },
+      { passive: false }
+    );
+
+    const startPan = (evt) => {
+      if (isInsideZoomHud(evt.target) || state.dragging) return;
+      if (state.viewZoom <= 1.01) return;
+      if (evt.touches && evt.touches.length > 1) return;
+      const touch = evt.touches && evt.touches[0] ? evt.touches[0] : null;
+      const clientX = touch ? touch.clientX : evt.clientX;
+      const clientY = touch ? touch.clientY : evt.clientY;
+      state.panning = {
+        startClientX: clientX,
+        startClientY: clientY,
+        origCx: state.viewCenterX,
+        origCy: state.viewCenterY,
+      };
+      el.viewport.classList.add("panning");
+      if (evt.cancelable) evt.preventDefault();
+    };
+
+    const movePan = (evt) => {
+      if (!state.panning || state.dragging) return;
+      const touch = evt.touches && evt.touches[0] ? evt.touches[0] : null;
+      const clientX = touch ? touch.clientX : evt.clientX;
+      const clientY = touch ? touch.clientY : evt.clientY;
+      const rect = el.viewport.getBoundingClientRect();
+      const { z } = getViewWindow();
+      const dxNorm = (clientX - state.panning.startClientX) / Math.max(1, rect.width * z);
+      const dyNorm = (clientY - state.panning.startClientY) / Math.max(1, rect.height * z);
+      state.viewCenterX = state.panning.origCx - dxNorm;
+      state.viewCenterY = state.panning.origCy - dyNorm;
+      applyViewportTransform();
+      if (evt.cancelable && touch) evt.preventDefault();
+    };
+
+    el.viewport.addEventListener("mousedown", startPan);
+    window.addEventListener("mousemove", movePan);
+    el.viewport.addEventListener("touchstart", startPan, { passive: false });
+    window.addEventListener("touchmove", movePan, { passive: false });
+    el.viewport.addEventListener("dblclick", (evt) => {
+      if (isInsideZoomHud(evt.target) || state.editMode) return;
+      setViewportZoom(1.0);
+    });
+  }
+
+  // ── 줌 HUD 버튼 & 센서/광학 줌 적용 ──
+  async function applySensorZoomToBackend(targetZoom, cx = 0.5, cy = 0.5) {
+    try {
+      const res = await fetchJson("/api/camera/zoom", {
+        method: "POST",
+        body: JSON.stringify({
+          zoom_factor: Number(targetZoom),
+          zoom_center_x: Number(cx),
+          zoom_center_y: Number(cy),
+        }),
+      });
+      state.viewZoom = 1.0;
+      state.viewCenterX = 0.5;
+      state.viewCenterY = 0.5;
+      applyConfigToState(res.config);
+      if (res.zoom_factor > 1.01) {
+        showToast(`카메라 센서/광학 줌 ${res.zoom_factor.toFixed(1)}× 적용 완료 (원거리 검출 해상도 향상)`);
+      } else {
+        showToast("카메라 센서/광학 줌이 1.0× 기본 배율로 초기화되었습니다.");
+      }
+    } catch (err) {
+      showToast(`센서 줌 적용 오류: ${err.message}`);
+    }
+  }
+
+  if (el.btnZoomIn) {
+    el.btnZoomIn.addEventListener("click", () => setViewportZoom(Math.min(5.0, state.viewZoom + 0.5)));
+  }
+  if (el.btnZoomOut) {
+    el.btnZoomOut.addEventListener("click", () => setViewportZoom(Math.max(1.0, state.viewZoom - 0.5)));
+  }
+  if (el.lblZoomReadout) {
+    el.lblZoomReadout.addEventListener("dblclick", () => setViewportZoom(1.0));
+  }
+  document.querySelectorAll(".zoom-preset-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = Number(btn.dataset.zoom || 1.0);
+      setViewportZoom(target);
+    });
+  });
+  if (el.btnZoomReset) {
+    el.btnZoomReset.addEventListener("click", async () => {
+      setViewportZoom(1.0);
+      const sensorZ = Number((state.config && state.config.camera && state.config.camera.zoom_factor) || 1.0);
+      if (sensorZ > 1.01) {
+        await applySensorZoomToBackend(1.0, 0.5, 0.5);
+      } else {
+        showToast("화면 확대 및 패닝을 1.0×로 초기화했습니다.");
+      }
+    });
+  }
+  if (el.btnSensorZoom) {
+    el.btnSensorZoom.addEventListener("click", async () => {
+      const { z, cx, cy } = getViewWindow();
+      const currSensorZ = Number((state.config && state.config.camera && state.config.camera.zoom_factor) || 1.0);
+      if (z > 1.01) {
+        await applySensorZoomToBackend(Math.min(4.0, z * currSensorZ), cx, cy);
+      } else if (currSensorZ > 1.01) {
+        await applySensorZoomToBackend(1.0, 0.5, 0.5);
+      } else {
+        await applySensorZoomToBackend(1.8, 0.5, 0.5);
+      }
+    });
+  }
+  if (el.inpSensorZoom) {
+    el.inpSensorZoom.addEventListener("input", () => {
+      if (el.lblSensorZoomVal) {
+        el.lblSensorZoomVal.textContent = `${Number(el.inpSensorZoom.value || 1.0).toFixed(1)}×`;
+      }
+    });
+  }
+
+  // ── 원클릭 카메라 채널 전환 ──
+  async function switchCameraChannel(payload) {
+    if (el.btnSwitchCamera) el.btnSwitchCamera.disabled = true;
+    try {
+      const res = await fetchJson("/api/camera/switch", {
+        method: "POST",
+        body: JSON.stringify(payload || { direction: "next" }),
+      });
+      setEditMode(false);
+      if (res.channels) renderCameraChannelOptions(res.channels);
+      if (res.config) applyConfigToState(res.config);
+      const label = (res.active_channel && res.active_channel.label) || "카메라";
+      showToast(`카메라 전환 완료: ${label}`);
+    } catch (err) {
+      showToast(`카메라 전환 실패: ${err.message}`);
+    } finally {
+      if (el.btnSwitchCamera) el.btnSwitchCamera.disabled = false;
+    }
+  }
+
+  if (el.btnSwitchCamera) {
+    el.btnSwitchCamera.addEventListener("click", () => switchCameraChannel({ direction: "next" }));
+  }
+  if (el.selQuickCamera) {
+    el.selQuickCamera.addEventListener("change", () => {
+      if (el.selQuickCamera.value) {
+        switchCameraChannel({ channel_id: el.selQuickCamera.value });
+      }
+    });
+  }
 
   function onCanvasPointerDown(evt) {
     if (!state.editMode) return;
-    const { nx, ny, px, py, w, h } = getPointerNorm(evt);
+    const { nx, ny, px, py, w, h, z } = getPointerNorm(evt);
+    const invZ = 1 / Math.max(1, z);
 
-    // 0) 4점 원근 사각형 마름모 핸들 검사 (반경 16px)
+    // 0) 4점 원근 사각형 마름모 핸들 검사 (반경 16px / z)
     if (Array.isArray(state.draftQuad) && state.draftQuad.length === 4) {
       for (let q = 0; q < 4; q++) {
         const qx = state.draftQuad[q][0] * w;
         const qy = state.draftQuad[q][1] * h;
-        if (Math.hypot(px - qx, py - qy) <= 16) {
+        if (Math.hypot(px - qx, py - qy) <= 16 * invZ) {
           state.dragging = { kind: "quad", quadIdx: q };
           if (evt.cancelable) evt.preventDefault();
           return;
@@ -931,17 +1246,17 @@
       }
     }
 
-    // 1) 게이트 끝점 핸들 검사 (반경 15px)
+    // 1) 게이트 끝점 핸들 검사 (반경 15px / z)
     for (let i = state.draftGates.length - 1; i >= 0; i--) {
       const g = state.draftGates[i];
       const p1x = g.p1[0] * w, p1y = g.p1[1] * h;
       const p2x = g.p2[0] * w, p2y = g.p2[1] * h;
-      if (Math.hypot(px - p1x, py - p1y) <= 15) {
+      if (Math.hypot(px - p1x, py - p1y) <= 15 * invZ) {
         state.dragging = { kind: "gate", gateIdx: i, pointKey: "p1" };
         if (evt.cancelable) evt.preventDefault();
         return;
       }
-      if (Math.hypot(px - p2x, py - p2y) <= 15) {
+      if (Math.hypot(px - p2x, py - p2y) <= 15 * invZ) {
         state.dragging = { kind: "gate", gateIdx: i, pointKey: "p2" };
         if (evt.cancelable) evt.preventDefault();
         return;
@@ -952,7 +1267,7 @@
     for (let i = state.draftGates.length - 1; i >= 0; i--) {
       const g = state.draftGates[i];
       const d = pointToSegPx(px, py, g.p1[0] * w, g.p1[1] * h, g.p2[0] * w, g.p2[1] * h);
-      if (d <= 12) {
+      if (d <= 12 * invZ) {
         state.dragging = {
           kind: "gate",
           gateIdx: i,
@@ -1264,9 +1579,11 @@
     const prevPitch = Number((nextCfg.perspective && nextCfg.perspective.camera_pitch_deg) ?? 32);
     const prevYaw = Number((nextCfg.perspective && nextCfg.perspective.camera_yaw_deg) ?? -8);
     const prevRoll = Number((nextCfg.perspective && nextCfg.perspective.camera_roll_deg) ?? 0);
+    const prevZoom = Number((nextCfg.camera && nextCfg.camera.zoom_factor) ?? 1.0);
     const nextPitch = Number(el.inpCamPitch ? el.inpCamPitch.value : 32);
     const nextYaw = Number(el.inpCamYaw ? el.inpCamYaw.value : -8);
     const nextRoll = Number(el.inpCamRoll ? el.inpCamRoll.value : 0);
+    const nextZoom = Number(el.inpSensorZoom ? el.inpSensorZoom.value : 1.0);
 
     nextCfg.session_name = el.inpSessionName.value.trim() || "교차로 교통량 조사 #1";
     nextCfg.camera.source_type = el.selSourceType.value;
@@ -1281,6 +1598,12 @@
     nextCfg.camera.simulator_pitch_deg = nextPitch;
     nextCfg.camera.simulator_yaw_deg = nextYaw;
     nextCfg.camera.simulator_roll_deg = nextRoll;
+    nextCfg.camera.zoom_factor = Math.max(1.0, Math.min(5.0, nextZoom));
+    if (nextCfg.camera.zoom_factor <= 1.01) {
+      nextCfg.camera.zoom_factor = 1.0;
+      nextCfg.camera.zoom_center_x = 0.5;
+      nextCfg.camera.zoom_center_y = 0.5;
+    }
 
     nextCfg.perspective = nextCfg.perspective || {};
     nextCfg.perspective.enabled = el.chkPerspEnabled ? el.chkPerspEnabled.checked : true;
@@ -1301,11 +1624,12 @@
     nextCfg.roi.enabled = el.chkRoiAuto.checked;
     nextCfg.roi.auto_from_gates = el.chkRoiAuto.checked;
 
-    // 시뮬레이터 모드에서 부각·방위각·수평 기울기 또는 레이아웃 변경 시 정지선 게이트도 원근 각도에 맞춰 동기화
+    // 시뮬레이터 모드에서 부각·방위각·수평 기울기·줌 또는 레이아웃 변경 시 정지선 게이트도 원근 각도에 맞춰 동기화
     const angleChanged =
       Math.abs(prevPitch - nextPitch) >= 0.5 ||
       Math.abs(prevYaw - nextYaw) >= 0.5 ||
-      Math.abs(prevRoll - nextRoll) >= 0.5;
+      Math.abs(prevRoll - nextRoll) >= 0.5 ||
+      Math.abs(prevZoom - nextZoom) >= 0.05;
     const simLayoutChanged =
       nextCfg.camera.source_type === "simulator" &&
       nextCfg.intersection_mode !== nextCfg.camera.simulator_layout;
@@ -1326,6 +1650,7 @@
         });
       }
       applyConfigToState(res.config);
+      loadCameraChannels();
       showToast("다각도 카메라 원근 보정 및 검출 설정이 즉시 적용되었습니다.");
     } catch (err) {
       showToast(`설정 적용 실패: ${err.message}`);
@@ -1489,7 +1814,9 @@
   }
 
   // 부팅
-  loadConfig().catch((e) => showToast(`초기 로드 오류: ${e.message}`));
+  loadConfig()
+    .then(() => loadCameraChannels())
+    .catch((e) => showToast(`초기 로드 오류: ${e.message}`));
   loadVersionAndUpdateStatus();
   connectWebSocket();
 })();

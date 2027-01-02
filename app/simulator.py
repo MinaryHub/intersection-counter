@@ -101,6 +101,9 @@ class IntersectionSimulator:
         pitch_deg: float = 32.0,
         yaw_deg: float = -8.0,
         roll_deg: float = 0.0,
+        zoom_factor: float = 1.0,
+        zoom_center_x: float = 0.5,
+        zoom_center_y: float = 0.5,
         seed: int = 42,
     ) -> None:
         self.width = width
@@ -110,6 +113,9 @@ class IntersectionSimulator:
         self.pitch_deg = float(pitch_deg)
         self.yaw_deg = float(yaw_deg)
         self.roll_deg = float(roll_deg)
+        self.zoom_factor = max(1.0, min(5.0, float(zoom_factor)))
+        self.zoom_center_x = max(0.05, min(0.95, float(zoom_center_x)))
+        self.zoom_center_y = max(0.05, min(0.95, float(zoom_center_y)))
 
         self._rng = random.Random(seed)
         self._vehicles: list[SimVehicle3D] = []
@@ -122,9 +128,14 @@ class IntersectionSimulator:
             yaw_deg=self.yaw_deg,
             roll_deg=self.roll_deg,
             aspect=self.width / max(1.0, float(self.height)),
+            zoom_factor=self.zoom_factor,
+            zoom_center_x=self.zoom_center_x,
+            zoom_center_y=self.zoom_center_y,
         )
         self._bg_cache: np.ndarray | None = None
-        self._bg_key: tuple[int, int, str, float, float, float] = (0, 0, "", 0.0, 0.0, 0.0)
+        self._bg_key: tuple[int, int, str, float, float, float, float, float, float] = (
+            0, 0, "", 0.0, 0.0, 0.0, 1.0, 0.5, 0.5
+        )
         self._build_background()
 
     def configure(
@@ -134,6 +145,9 @@ class IntersectionSimulator:
         pitch_deg: float | None = None,
         yaw_deg: float | None = None,
         roll_deg: float | None = None,
+        zoom_factor: float | None = None,
+        zoom_center_x: float | None = None,
+        zoom_center_y: float | None = None,
         width: int | None = None,
         height: int | None = None,
     ) -> None:
@@ -159,6 +173,21 @@ class IntersectionSimulator:
         if roll_deg is not None and abs(float(roll_deg) - self.roll_deg) >= 0.2:
             self.roll_deg = float(roll_deg)
             geom_changed = True
+        if zoom_factor is not None:
+            zf = max(1.0, min(5.0, float(zoom_factor)))
+            if abs(zf - self.zoom_factor) >= 0.01:
+                self.zoom_factor = zf
+                geom_changed = True
+        if zoom_center_x is not None:
+            zcx = max(0.05, min(0.95, float(zoom_center_x)))
+            if abs(zcx - self.zoom_center_x) >= 0.005:
+                self.zoom_center_x = zcx
+                geom_changed = True
+        if zoom_center_y is not None:
+            zcy = max(0.05, min(0.95, float(zoom_center_y)))
+            if abs(zcy - self.zoom_center_y) >= 0.005:
+                self.zoom_center_y = zcy
+                geom_changed = True
 
         if geom_changed or self._bg_cache is None:
             self._cam = PinholeObliqueCamera(
@@ -166,6 +195,9 @@ class IntersectionSimulator:
                 yaw_deg=self.yaw_deg,
                 roll_deg=self.roll_deg,
                 aspect=self.width / max(1.0, float(self.height)),
+                zoom_factor=self.zoom_factor,
+                zoom_center_x=self.zoom_center_x,
+                zoom_center_y=self.zoom_center_y,
             )
             self._build_background()
 

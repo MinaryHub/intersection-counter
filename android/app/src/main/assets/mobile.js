@@ -162,8 +162,16 @@
     return false;
   }
 
+  const SIM_CAM_PRESETS = [
+    { label: "CAM-1 표준 고지대", pitch: 32, yaw: -8, roll: 0 },
+    { label: "CAM-2 좌측 코너 대각", pitch: 28, yaw: -45, roll: 0 },
+    { label: "CAM-3 도로 정면 종방향", pitch: 24, yaw: -90, roll: 0 },
+    { label: "CAM-4 우측 코너 대각", pitch: 28, yaw: 45, roll: 0 },
+    { label: "CAM-5 고층 급경사", pitch: 74, yaw: 0, roll: 0 },
+  ];
+
   const state = {
-    appVersion: "1.5.0",
+    appVersion: "1.6.0",
     bangVersion: "0.8.104",
     mode: "simulator", // simulator | camera | remote
     layout: "4way",
@@ -181,6 +189,15 @@
     camTracks: [],
     bgFrame: null,
     camStream: null,
+    videoDevices: [],
+    activeDeviceIdx: 0,
+    facingMode: "environment",
+    simCamIdx: 0,
+    zoom: 1.0,
+    zoomCx: 0.5,
+    zoomCy: 0.5,
+    pinch: null,
+    pan: null,
     latestApkUrl: "",
     counts: {
       total: 0,
@@ -202,6 +219,45 @@
   procCanvas.height = 90;
   const procCtx = procCanvas.getContext("2d", { willReadFrequently: true });
 
+  function getMobileZoomWindow() {
+    const z = Math.max(1.0, Math.min(5.0, Number(state.zoom) || 1.0));
+    const half = 0.5 / z;
+    const cx = Math.max(half, Math.min(1.0 - half, Number(state.zoomCx ?? 0.5)));
+    const cy = Math.max(half, Math.min(1.0 - half, Number(state.zoomCy ?? 0.5)));
+    state.zoom = z;
+    state.zoomCx = cx;
+    state.zoomCy = cy;
+    return { z, cx, cy, u0: cx - half, v0: cy - half };
+  }
+
+  function applyMobileZoomTransform() {
+    const { z, u0, v0 } = getMobileZoomWindow();
+    const tf =
+      z <= 1.001
+        ? ""
+        : `translate(${(-u0 * z * 100).toFixed(4)}%, ${(-v0 * z * 100).toFixed(4)}%) scale(${z.toFixed(4)})`;
+    videoEl.style.transform = tf;
+    remoteImg.style.transform = tf;
+    const lbl = $("lbl-m-zoom");
+    if (lbl) lbl.textContent = `${z.toFixed(1)}×`;
+    document.querySelectorAll("[data-mzoom]").forEach((btn) => {
+      const target = Number(btn.dataset.mzoom || 1);
+      btn.classList.toggle("active", Math.abs(z - target) < 0.15);
+    });
+  }
+
+  function setMobileZoom(nextZoom) {
+    const z = Math.max(1.0, Math.min(5.0, Number(nextZoom) || 1.0));
+    if (z <= 1.01) {
+      state.zoom = 1.0;
+      state.zoomCx = 0.5;
+      state.zoomCy = 0.5;
+    } else {
+      state.zoom = z;
+    }
+    applyMobileZoomTransform();
+  }
+
   function toast(msg) {
     const t = $("m-toast");
     t.textContent = msg;
@@ -219,7 +275,7 @@
     try {
       const info = JSON.parse(bridge.getEngineInfo());
       if (info.ok) {
-        state.appVersion = info.appVersion || "1.5.0";
+        state.appVersion = info.appVersion || "1.6.0";
         state.bangVersion = info.bangdbVersion || "0.8.104";
         $("lbl-app-ver").textContent = `v${state.appVersion}`;
         $("lbl-engine-info").textContent = `BangDB v${state.bangVersion} 시계열 내장 (${info.dbSizeMb}MB)`;
@@ -743,6 +799,12 @@
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, w, h);
 
+    const { z, u0, v0 } = getMobileZoomWindow();
+    if (z > 1.001) {
+      ctx.translate(-u0 * z * w, -v0 * z * h);
+      ctx.scale(z, z);
+    }
+
     const cam = makeObliqueCam(state.pitchDeg, state.yawDeg, w / Math.max(1, h), state.rollDeg);
 
     if (state.mode === "simulator") {
@@ -1006,51 +1068,210 @@
     }
   }
 
-  // ── 터치 게이트 드래그 편집 ──
+  // ── 터치 게이트 드래그 편집 · 두 손가락 핀치 줌 · 한 손가락 패닝 ──
   function pointerPos(e) {
     const r = canvas.getBoundingClientRect();
     const touch = e.touches && e.touches[0] ? e.touches[0] : e;
+    const vx = (touch.clientX - r.left) / Math.max(1, r.width);
+    const vy = (touch.clientY - r.top) / Math.max(1, r.height);
+    const { z, u0, v0 } = getMobileZoomWindow();
+    const rawNx = u0 + vx / z;
+    const rawNy = v0 + vy / z;
     return {
-      nx: Math.max(0.03, Math.min(0.97, (touch.clientX - r.left) / r.width)),
-      ny: Math.max(0.03, Math.min(0.97, (touch.clientY - r.top) / r.height)),
-      px: touch.clientX - r.left,
-      py: touch.clientY - r.top,
+      nx: Math.max(0.03, Math.min(0.97, rawNx)),
+      ny: Math.max(0.03, Math.min(0.97, rawNy)),
+      px: rawNx * r.width,
+      py: rawNy * r.height,
       w: r.width,
       h: r.height,
+      z,
     };
   }
 
   function onDown(e) {
-    if (!state.editMode) return;
-    const p = pointerPos(e);
-    for (let i = 0; i < state.gates.length; i++) {
-      const g = state.gates[i];
-      if (Math.hypot(p.px - g.p1[0] * p.w, p.py - g.p1[1] * p.h) < 22) {
-        state.dragTarget = { idx: i, key: "p1" };
-        e.preventDefault();
-        return;
+    if (e.touches && e.touches.length === 2) {
+      const [t0, t1] = [e.touches[0], e.touches[1]];
+      state.pinch = {
+        dist0: Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY) || 1,
+        zoom0: state.zoom,
+      };
+      state.pan = null;
+      state.dragTarget = null;
+      e.preventDefault();
+      return;
+    }
+
+    if (state.editMode) {
+      const p = pointerPos(e);
+      const tol = 22 / Math.max(1, p.z);
+      for (let i = 0; i < state.gates.length; i++) {
+        const g = state.gates[i];
+        if (Math.hypot(p.px - g.p1[0] * p.w, p.py - g.p1[1] * p.h) < tol) {
+          state.dragTarget = { idx: i, key: "p1" };
+          e.preventDefault();
+          return;
+        }
+        if (Math.hypot(p.px - g.p2[0] * p.w, p.py - g.p2[1] * p.h) < tol) {
+          state.dragTarget = { idx: i, key: "p2" };
+          e.preventDefault();
+          return;
+        }
       }
-      if (Math.hypot(p.px - g.p2[0] * p.w, p.py - g.p2[1] * p.h) < 22) {
-        state.dragTarget = { idx: i, key: "p2" };
-        e.preventDefault();
-        return;
-      }
+    }
+
+    if (state.zoom > 1.01) {
+      const touch = e.touches && e.touches[0] ? e.touches[0] : e;
+      state.pan = {
+        x0: touch.clientX,
+        y0: touch.clientY,
+        cx0: state.zoomCx,
+        cy0: state.zoomCy,
+      };
+      e.preventDefault();
     }
   }
 
   function onMove(e) {
-    if (!state.editMode || !state.dragTarget) return;
-    const p = pointerPos(e);
-    state.gates[state.dragTarget.idx][state.dragTarget.key] = [Number(p.nx.toFixed(4)), Number(p.ny.toFixed(4))];
-    e.preventDefault();
+    if (state.pinch && e.touches && e.touches.length === 2) {
+      const [t0, t1] = [e.touches[0], e.touches[1]];
+      const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      setMobileZoom(state.pinch.zoom0 * (dist / state.pinch.dist0));
+      e.preventDefault();
+      return;
+    }
+    if (state.editMode && state.dragTarget) {
+      const p = pointerPos(e);
+      state.gates[state.dragTarget.idx][state.dragTarget.key] = [Number(p.nx.toFixed(4)), Number(p.ny.toFixed(4))];
+      e.preventDefault();
+      return;
+    }
+    if (state.pan) {
+      const touch = e.touches && e.touches[0] ? e.touches[0] : e;
+      const r = canvas.getBoundingClientRect();
+      const { z } = getMobileZoomWindow();
+      state.zoomCx = state.pan.cx0 - (touch.clientX - state.pan.x0) / Math.max(1, r.width * z);
+      state.zoomCy = state.pan.cy0 - (touch.clientY - state.pan.y0) / Math.max(1, r.height * z);
+      applyMobileZoomTransform();
+      e.preventDefault();
+    }
+  }
+
+  function onUp() {
+    state.dragTarget = null;
+    state.pinch = null;
+    state.pan = null;
   }
 
   canvas.addEventListener("touchstart", onDown, { passive: false });
   canvas.addEventListener("touchmove", onMove, { passive: false });
-  window.addEventListener("touchend", () => { state.dragTarget = null; });
+  window.addEventListener("touchend", onUp);
   canvas.addEventListener("mousedown", onDown);
   window.addEventListener("mousemove", onMove);
-  window.addEventListener("mouseup", () => { state.dragTarget = null; });
+  window.addEventListener("mouseup", onUp);
+
+  // ── 스마트폰 멀티렌즈 카메라 오픈 및 전환 ──
+  async function refreshVideoDevices() {
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+      const list = await navigator.mediaDevices.enumerateDevices();
+      state.videoDevices = list.filter((d) => d.kind === "videoinput");
+    } catch (_) {}
+  }
+
+  async function openMobileCameraStream(deviceId = null) {
+    if (state.camStream) {
+      state.camStream.getTracks().forEach((t) => t.stop());
+      state.camStream = null;
+    }
+    state.bgFrame = null;
+    state.camTracks = [];
+    const videoConstraint = deviceId
+      ? { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+      : { facingMode: { ideal: state.facingMode }, width: { ideal: 1280 }, height: { ideal: 720 } };
+    state.camStream = await navigator.mediaDevices.getUserMedia({
+      video: videoConstraint,
+      audio: false,
+    });
+    videoEl.srcObject = state.camStream;
+    await refreshVideoDevices();
+    const activeTrack = state.camStream.getVideoTracks()[0];
+    const activeSettings = activeTrack && activeTrack.getSettings ? activeTrack.getSettings() : {};
+    if (activeSettings.deviceId && state.videoDevices.length) {
+      const idx = state.videoDevices.findIndex((d) => d.deviceId === activeSettings.deviceId);
+      if (idx >= 0) state.activeDeviceIdx = idx;
+    }
+    const rawLabel = (activeTrack && activeTrack.label) || "";
+    const friendly = rawLabel
+      ? rawLabel.slice(0, 22)
+      : state.facingMode === "user"
+        ? "전면 카메라"
+        : "후면 카메라";
+    $("lbl-stage-status").textContent = `LIVE · ${friendly}`;
+    applyMobileZoomTransform();
+    return friendly;
+  }
+
+  async function switchMobileCamera() {
+    if (state.mode === "camera") {
+      try {
+        await refreshVideoDevices();
+        if (state.videoDevices.length >= 2) {
+          state.activeDeviceIdx = (state.activeDeviceIdx + 1) % state.videoDevices.length;
+          const nextDev = state.videoDevices[state.activeDeviceIdx];
+          const label = await openMobileCameraStream(nextDev.deviceId);
+          toast(`카메라 전환: ${label} (${state.activeDeviceIdx + 1}/${state.videoDevices.length})`);
+        } else {
+          state.facingMode = state.facingMode === "environment" ? "user" : "environment";
+          const label = await openMobileCameraStream(null);
+          toast(`카메라 전환: ${label}`);
+        }
+      } catch (err) {
+        toast("다른 카메라 렌즈로 전환할 수 없습니다.");
+      }
+      return;
+    }
+
+    if (state.mode === "remote") {
+      if (!state.remoteUrl) {
+        toast("먼저 현장 미니PC 주소를 입력하고 연결해 주세요.");
+        return;
+      }
+      try {
+        const res = await fetch(`${state.remoteUrl}/api/camera/switch`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ direction: "next" }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const label = (data.active_channel && data.active_channel.label) || "원격 카메라";
+        toast(`원격 카메라 전환: ${label}`);
+      } catch (_) {
+        toast("원격 미니PC 카메라 전환 요청에 실패했습니다.");
+      }
+      return;
+    }
+
+    // 시뮬레이터 모드: 5종 다각도 CCTV 시점 순환 전환
+    state.simCamIdx = (state.simCamIdx + 1) % SIM_CAM_PRESETS.length;
+    const preset = SIM_CAM_PRESETS[state.simCamIdx];
+    state.pitchDeg = preset.pitch;
+    state.yawDeg = preset.yaw;
+    state.rollDeg = preset.roll;
+    if ($("inp-m-pitch")) {
+      $("inp-m-pitch").value = String(state.pitchDeg);
+      $("lbl-m-pitch").textContent = `${state.pitchDeg}°`;
+    }
+    if ($("inp-m-yaw")) {
+      $("inp-m-yaw").value = String(state.yawDeg);
+      $("lbl-m-yaw").textContent = `${state.yawDeg > 0 ? "+" : ""}${state.yawDeg}°`;
+    }
+    if ($("inp-m-roll")) {
+      $("inp-m-roll").value = String(state.rollDeg);
+      $("lbl-m-roll").textContent = `${state.rollDeg > 0 ? "+" : ""}${state.rollDeg}°`;
+    }
+    applyMobileAngleAndLayout(state.layout, `카메라 전환: ${preset.label}`);
+  }
 
   // ── 모드 전환 및 컨트롤 바인딩 ──
   async function setMode(nextMode) {
@@ -1067,13 +1288,7 @@
 
     if (nextMode === "camera") {
       try {
-        state.bgFrame = null;
-        state.camStream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
-          audio: false,
-        });
-        videoEl.srcObject = state.camStream;
-        $("lbl-stage-status").textContent = "LIVE · 스마트폰 후면 카메라";
+        await openMobileCameraStream(null);
       } catch (err) {
         toast("카메라 권한을 허용해 주세요. 시뮬레이터로 복귀합니다.");
         setMode("simulator");
@@ -1120,6 +1335,21 @@
   $("mode-cam").addEventListener("click", () => setMode("camera"));
   $("mode-rem").addEventListener("click", () => setMode("remote"));
   $("btn-connect-remote").addEventListener("click", connectRemotePC);
+  if ($("btn-switch-cam")) {
+    $("btn-switch-cam").addEventListener("click", switchMobileCamera);
+  }
+  if ($("m-zoom-in")) {
+    $("m-zoom-in").addEventListener("click", () => setMobileZoom(Math.min(5.0, state.zoom + 0.5)));
+  }
+  if ($("m-zoom-out")) {
+    $("m-zoom-out").addEventListener("click", () => setMobileZoom(Math.max(1.0, state.zoom - 0.5)));
+  }
+  if ($("lbl-m-zoom")) {
+    $("lbl-m-zoom").addEventListener("click", () => setMobileZoom(1.0));
+  }
+  document.querySelectorAll("[data-mzoom]").forEach((btn) => {
+    btn.addEventListener("click", () => setMobileZoom(Number(btn.dataset.mzoom || 1.0)));
+  });
 
   function applyMobileAngleAndLayout(nextLayout = state.layout, msgPrefix = null) {
     state.layout = nextLayout;

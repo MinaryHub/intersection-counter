@@ -495,4 +495,74 @@ def test_end_to_end_simulator_counting_across_diverse_angles() -> None:
         )
 
 
+def test_digital_crop_zoom_and_optical_simulator_zoom() -> None:
+    """센서 디지털 크롭 확대(apply_digital_zoom_bgr) 및 3D 광학 줌 시뮬레이터 카운팅 정확도 검증."""
+    from app.capture import apply_digital_zoom_bgr
+    from app.models import CameraSourceConfig, PerspectiveConfig, default_perspective_quad
+    from app.perspective import crop_zoom_window, recommended_ground_anchor_y
+    from app.simulator import IntersectionSimulator
 
+    # 1) 정규화 크롭 윈도우 경계 및 배율 검증
+    u0, v0, u1, v1 = crop_zoom_window(2.0, 0.5, 0.5)
+    assert abs((u1 - u0) - 0.5) < 1e-6 and abs((v1 - v0) - 0.5) < 1e-6
+    assert abs(u0 - 0.25) < 1e-6 and abs(v0 - 0.25) < 1e-6
+
+    # 경계 클램핑 검증 (코너 중심 요청 시 0..1 밖으로 벗어나지 않음)
+    cu0, cv0, cu1, cv1 = crop_zoom_window(2.0, 0.05, 0.95)
+    assert cu0 >= 0.0 and cv1 <= 1.0 and abs((cu1 - cu0) - 0.5) < 1e-6
+
+    # 2) 실제 카메라 프레임 디지털 크롭 확대 시 중앙 마커 영역 픽셀 확대 검증
+    img = np.zeros((360, 640, 3), dtype=np.uint8)
+    img[160:200, 300:340] = (0, 255, 255)  # 중앙 40x40 노란 사각형
+    zoomed = apply_digital_zoom_bgr(img, zoom_factor=2.0, cx=0.5, cy=0.5)
+    assert zoomed.shape == img.shape
+    raw_bright = int(np.count_nonzero(img[:, :, 2] > 200))
+    zoom_bright = int(np.count_nonzero(zoomed[:, :, 2] > 200))
+    assert zoom_bright >= int(raw_bright * 3.5)  # 2x 확대 -> 면적 약 4배 증가
+
+    # 3) 3D 광학 줌(1.6x) 시뮬레이터 + 동기화 게이트 카운팅 정확도 검증
+    zf = 1.6
+    pitch, yaw, roll = 32.0, -8.0, 0.0
+    sim = IntersectionSimulator(
+        width=1280,
+        height=720,
+        layout="4way",
+        density="high",
+        pitch_deg=pitch,
+        yaw_deg=yaw,
+        roll_deg=roll,
+        zoom_factor=zf,
+        seed=77,
+    )
+    anchor = recommended_ground_anchor_y(pitch)
+    cfg = SystemConfig(
+        intersection_mode="4way",
+        gates=default_gates_for_mode("4way", pitch_deg=pitch, yaw_deg=yaw, roll_deg=roll, zoom_factor=zf),
+        perspective=PerspectiveConfig(
+            enabled=True,
+            camera_pitch_deg=pitch,
+            camera_yaw_deg=yaw,
+            camera_roll_deg=roll,
+            ground_anchor_y=anchor,
+            quad=default_perspective_quad(pitch, yaw, roll, zoom_factor=zf),
+        ),
+        camera=CameraSourceConfig(zoom_factor=zf),
+    )
+    counter = IntersectionCounter(cfg)
+    tracker = ByteTracker(
+        min_hits=2,
+        ground_anchor_y=anchor,
+        homography=counter.homography,
+        camera_roll_deg=roll,
+    )
+
+    events = []
+    sim_ts = 1_750_000_000.0
+    for _ in range(180):
+        sim_ts += 0.09
+        frame, dets = sim.step(dt_override=0.09)
+        assert frame.shape == (720, 1280, 3)
+        confirmed = tracker.update(dets, timestamp=sim_ts, frame_w=1280, frame_h=720)
+        events.extend(counter.process_tracks(confirmed, tracker.all_known_ids, 1280, 720, sim_ts))
+
+    assert len(events) >= 3, f"Optical zoomed simulator produced only {len(events)} events"

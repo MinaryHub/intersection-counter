@@ -38,6 +38,17 @@ def wrap_yaw_deg(yaw_deg: float) -> float:
     return 180.0 if abs(wrapped + 180.0) < 1e-9 and val > 0 else wrapped
 
 
+def crop_zoom_window(
+    zoom_factor: float, cx: float = 0.5, cy: float = 0.5
+) -> tuple[float, float, float, float]:
+    """정규화 좌표(0..1) 기준 확대 배율(1.0~5.0)과 중심(cx, cy)의 크롭 창 (u0, v0, u1, v1)을 반환한다."""
+    z = max(1.0, min(5.0, float(zoom_factor)))
+    half = 0.5 / z
+    eff_cx = max(half, min(1.0 - half, float(cx)))
+    eff_cy = max(half, min(1.0 - half, float(cy)))
+    return (eff_cx - half, eff_cy - half, eff_cx + half, eff_cy + half)
+
+
 def _clip_segment_2d_box(
     p1: tuple[float, float],
     p2: tuple[float, float],
@@ -103,7 +114,7 @@ def is_legacy_topview_gates(gates: list[Any]) -> bool:
 
 
 class PinholeObliqueCamera:
-    """저각 폴대·육교·건물 옥상·고층 급경사·360° 전방위·기울어진 거치대까지 모사하는 3D 핀홀 카메라 모델.
+    """저각 폴대·육교·건물 옥상·고층 급경사·360° 전방위·기울어진 거치대·광학 줌까지 모사하는 3D 핀홀 카메라 모델.
 
     우향 직교 세계 좌표계 (단위: m):
       +X: 동측, -X: 서측
@@ -119,12 +130,21 @@ class PinholeObliqueCamera:
         fov_v_deg: float = 39.0,
         aspect: float = 16.0 / 9.0,
         roll_deg: float = 0.0,
+        zoom_factor: float = 1.0,
+        zoom_center_x: float = 0.5,
+        zoom_center_y: float = 0.5,
     ) -> None:
         self.pitch_deg = max(8.0, min(88.5, float(pitch_deg)))
         self.yaw_deg = wrap_yaw_deg(yaw_deg)
         self.roll_deg = max(-30.0, min(30.0, float(roll_deg)))
-        self.fov_v_deg = max(20.0, min(65.0, float(fov_v_deg)))
+        self.fov_v_deg = max(6.0, min(68.0, float(fov_v_deg)))
         self.aspect = max(0.5, float(aspect))
+        self.zoom_factor = max(1.0, min(5.0, float(zoom_factor)))
+        self.zoom_center_x = max(0.05, min(0.95, float(zoom_center_x)))
+        self.zoom_center_y = max(0.05, min(0.95, float(zoom_center_y)))
+        self.u0, self.v0, self.u1, self.v1 = crop_zoom_window(
+            self.zoom_factor, self.zoom_center_x, self.zoom_center_y
+        )
 
         if distance_m is None:
             if self.pitch_deg <= 35.0:
@@ -179,6 +199,14 @@ class PinholeObliqueCamera:
         self.fy = 0.5 / math.tan(math.radians(self.fov_v_deg) * 0.5)
         self.fx = self.fy / self.aspect
 
+    def _apply_zoom_norm(self, nx: float, ny: float) -> tuple[float, float]:
+        if self.zoom_factor <= 1.0001:
+            return (nx, ny)
+        return (
+            (nx - self.u0) * self.zoom_factor,
+            (ny - self.v0) * self.zoom_factor,
+        )
+
     def to_camera_space(self, pts_xyz: np.ndarray) -> np.ndarray:
         """3D 월드 좌표 [N, 3] -> 카메라 좌표계 [N, 3] (cx, cy, cz; cz 클리핑 없음)."""
         rel = pts_xyz.astype(np.float64) - self.cam_pos[None, :]
@@ -195,6 +223,7 @@ class PinholeObliqueCamera:
         cy = float(np.dot(v, self.up))
         nx = 0.5 + (cx / cz) * self.fx
         ny = 0.5 - (cy / cz) * self.fy
+        nx, ny = self._apply_zoom_norm(nx, ny)
         return (float(nx), float(ny))
 
     def project_points_px(
@@ -206,6 +235,9 @@ class PinholeObliqueCamera:
         cz_safe = np.maximum(0.5, cz_raw)
         nx = 0.5 + (cam[:, 0] / cz_safe) * self.fx
         ny = 0.5 - (cam[:, 1] / cz_safe) * self.fy
+        if self.zoom_factor > 1.0001:
+            nx = (nx - self.u0) * self.zoom_factor
+            ny = (ny - self.v0) * self.zoom_factor
         px = np.stack([nx * float(width), ny * float(height)], axis=1)
         return px, cz_raw
 
@@ -248,6 +280,9 @@ class PinholeObliqueCamera:
         cz = np.maximum(z_near, arr[:, 2])
         nx = 0.5 + (arr[:, 0] / cz) * self.fx
         ny = 0.5 - (arr[:, 1] / cz) * self.fy
+        if self.zoom_factor > 1.0001:
+            nx = (nx - self.u0) * self.zoom_factor
+            ny = (ny - self.v0) * self.zoom_factor
         px = np.clip(nx * float(width), -4.0 * width, 5.0 * width)
         py = np.clip(ny * float(height), -4.0 * height, 5.0 * height)
         return np.stack([px, py], axis=1)
@@ -274,10 +309,17 @@ class PinholeObliqueCamera:
             t = (z_near - float(a[2])) / (float(b[2] - a[2]) or 1e-9)
             b = a + t * (b - a)
 
-        ax = (0.5 + (float(a[0]) / max(z_near, float(a[2]))) * self.fx) * float(width)
-        ay = (0.5 - (float(a[1]) / max(z_near, float(a[2]))) * self.fy) * float(height)
-        bx = (0.5 + (float(b[0]) / max(z_near, float(b[2]))) * self.fx) * float(width)
-        by = (0.5 - (float(b[1]) / max(z_near, float(b[2]))) * self.fy) * float(height)
+        anx = 0.5 + (float(a[0]) / max(z_near, float(a[2]))) * self.fx
+        any_ = 0.5 - (float(a[1]) / max(z_near, float(a[2]))) * self.fy
+        bnx = 0.5 + (float(b[0]) / max(z_near, float(b[2]))) * self.fx
+        bny = 0.5 - (float(b[1]) / max(z_near, float(b[2]))) * self.fy
+        anx, any_ = self._apply_zoom_norm(anx, any_)
+        bnx, bny = self._apply_zoom_norm(bnx, bny)
+
+        ax = anx * float(width)
+        ay = any_ * float(height)
+        bx = bnx * float(width)
+        by = bny * float(height)
 
         clipped_2d = _clip_segment_2d_box(
             (ax, ay),
@@ -298,7 +340,7 @@ class PinholeObliqueCamera:
     def default_quad_norm(self, r_m: float = STOP_LINE_DIST_M) -> list[list[float]]:
         """교차로 정지선 정사각형의 투영 4꼭짓점을 왜곡 클램핑 없이 정확한 평면 사영으로 반환한다."""
         best_out: list[list[float]] | None = None
-        for scale in (1.0, 0.92, 0.84, 0.76, 0.68, 0.60, 0.55):
+        for scale in (1.0, 0.92, 0.84, 0.76, 0.68, 0.60, 0.52, 0.44, 0.36):
             q = r_m * scale
             corners_3d = np.array(
                 [(-q, q, 0.0), (q, q, 0.0), (q, -q, 0.0), (-q, -q, 0.0)],
@@ -312,6 +354,7 @@ class PinholeObliqueCamera:
             for row in cam:
                 nx = 0.5 + (float(row[0]) / float(row[2])) * self.fx
                 ny = 0.5 - (float(row[1]) / float(row[2])) * self.fy
+                nx, ny = self._apply_zoom_norm(nx, ny)
                 if not (0.04 <= nx <= 0.96 and 0.04 <= ny <= 0.96):
                     inside = False
                 pts.append([round(nx, 4), round(ny, 4)])
@@ -332,7 +375,13 @@ class PinholeObliqueCamera:
         r_m: float = STOP_LINE_DIST_M,
         w_m: float = ROAD_HALF_WIDTH_M,
     ) -> list[dict[str, Any]]:
-        """전방위·저각~고층·Roll 회전 카메라 원근 정지선에 정확히 일치하는 기본 게이트 좌표 생성."""
+        """전방위·저각~고층·Roll 회전·광학 줌 카메라 원근 정지선에 정확히 일치하는 기본 게이트 좌표 생성."""
+
+        eff_r_m = (
+            max(w_m + 1.15, r_m / min(1.56, self.zoom_factor**0.68))
+            if self.zoom_factor > 1.05
+            else r_m
+        )
 
         def _proj_seg(
             a3: tuple[float, float, float], b3: tuple[float, float, float]
@@ -351,8 +400,8 @@ class PinholeObliqueCamera:
                 [round(max(0.04, min(0.96, p2[0])), 4), round(max(0.04, min(0.96, p2[1])), 4)],
             )
 
-        w_p1, w_p2 = _proj_seg((-r_m, w_m, 0.0), (-r_m, -w_m, 0.0))
-        e_p1, e_p2 = _proj_seg((r_m, w_m, 0.0), (r_m, -w_m, 0.0))
+        w_p1, w_p2 = _proj_seg((-eff_r_m, w_m, 0.0), (-eff_r_m, -w_m, 0.0))
+        e_p1, e_p2 = _proj_seg((eff_r_m, w_m, 0.0), (eff_r_m, -w_m, 0.0))
 
         if mode == "2way":
             return [
@@ -360,7 +409,7 @@ class PinholeObliqueCamera:
                 {"id": "E", "name": "동측 방향", "p1": e_p1, "p2": e_p2, "color": "#fbbf24", "enabled": True},
             ]
 
-        s_p1, s_p2 = _proj_seg((-w_m, -r_m, 0.0), (w_m, -r_m, 0.0))
+        s_p1, s_p2 = _proj_seg((-w_m, -eff_r_m, 0.0), (w_m, -eff_r_m, 0.0))
 
         if mode == "3way":
             return [
@@ -369,7 +418,7 @@ class PinholeObliqueCamera:
                 {"id": "S", "name": "남측 도로", "p1": s_p1, "p2": s_p2, "color": "#34d399", "enabled": True},
             ]
 
-        n_p1, n_p2 = _proj_seg((-w_m, r_m, 0.0), (w_m, r_m, 0.0))
+        n_p1, n_p2 = _proj_seg((-w_m, eff_r_m, 0.0), (w_m, eff_r_m, 0.0))
         return [
             {"id": "N", "name": "북측 도로", "p1": n_p1, "p2": n_p2, "color": "#38bdf8", "enabled": True},
             {"id": "E", "name": "동측 도로", "p1": e_p1, "p2": e_p2, "color": "#fbbf24", "enabled": True},
@@ -421,9 +470,19 @@ def derive_quad_from_gates_and_angles(
     pitch_deg: float = 32.0,
     yaw_deg: float = -8.0,
     roll_deg: float = 0.0,
+    zoom_factor: float = 1.0,
+    zoom_center_x: float = 0.5,
+    zoom_center_y: float = 0.5,
 ) -> list[list[float]]:
-    """활성 게이트 중심·등방 스케일과 카메라 부각·방위각·기울기를 결합해 원근 지면 기준 사각형을 산출한다."""
-    cam = PinholeObliqueCamera(pitch_deg=pitch_deg, yaw_deg=yaw_deg, roll_deg=roll_deg)
+    """활성 게이트 중심·등방 스케일과 카메라 부각·방위각·기울기·광학 줌을 결합해 원근 지면 기준 사각형을 산출한다."""
+    cam = PinholeObliqueCamera(
+        pitch_deg=pitch_deg,
+        yaw_deg=yaw_deg,
+        roll_deg=roll_deg,
+        zoom_factor=zoom_factor,
+        zoom_center_x=zoom_center_x,
+        zoom_center_y=zoom_center_y,
+    )
     base_quad = np.array(cam.default_quad_norm(), dtype=np.float64)
     active = [g for g in gates if getattr(g, "enabled", True)]
     if len(active) < 2:
